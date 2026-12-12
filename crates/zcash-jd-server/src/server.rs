@@ -101,14 +101,23 @@ fn share_dedup_key(share: &JdShare) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// The block commitments of a Coinbase-Only declaration: the auth data root
+/// covers the declared coinbase followed by the pool template's transactions,
+/// whose auth digests are `tx_auth_digests`, in the order of the template's
+/// txids. That is the transaction set the declared Merkle root is checked
+/// against.
 fn recompute_coinbase_only_block_commitments(
     coinbase_tx: &[u8],
     chain_history_root: [u8; 32],
     consensus_branch_id: u32,
+    tx_auth_digests: &[[u8; 32]],
 ) -> std::result::Result<[u8; 32], String> {
-    let auth_data_root =
-        zcash_coinbase::digest::coinbase_only_auth_data_root(coinbase_tx, consensus_branch_id)
-            .map_err(|e| format!("declared coinbase has no valid commitments: {}", e))?;
+    let auth_data_root = zcash_coinbase::digest::block_auth_data_root(
+        coinbase_tx,
+        consensus_branch_id,
+        tx_auth_digests,
+    )
+    .map_err(|e| format!("declared coinbase has no valid commitments: {}", e))?;
     Ok(calculate_block_commitments_hash(&Hash256(chain_history_root), &Hash256(auth_data_root)).0)
 }
 
@@ -122,7 +131,32 @@ pub struct CurrentTemplateContext {
     pub bits: u32,
     pub time: u32,
     pub txids: Vec<[u8; 32]>,
+    /// Auth digests of the template's non-coinbase transactions, in the order of
+    /// `txids`, from [`CurrentTemplateContext::tx_auth_digests_from_hex`]. `Err`
+    /// says why the pool could not compute them; Coinbase-Only declarations for
+    /// such a template are refused rather than checked against a wrong root.
+    pub tx_auth_digests: std::result::Result<Vec<[u8; 32]>, String>,
     pub coinbase_tx_len: usize,
+}
+
+impl CurrentTemplateContext {
+    /// Auth digests of a template's non-coinbase transactions, from their raw
+    /// bytes as hex (`getblocktemplate`'s `data`), in template order. The first
+    /// transaction that does not decode or parse makes the whole result an
+    /// error naming it; none is skipped.
+    pub fn tx_auth_digests_from_hex<'a>(
+        transactions: impl IntoIterator<Item = &'a str>,
+    ) -> std::result::Result<Vec<[u8; 32]>, String> {
+        let raw = transactions
+            .into_iter()
+            .enumerate()
+            .map(|(index, data)| {
+                hex::decode(data)
+                    .map_err(|e| format!("template transaction {index} is not valid hex: {e}"))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        zcash_coinbase::digest::block_auth_digests(&raw).map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -440,10 +474,31 @@ impl JdServer {
                 ));
             }
 
+            let tx_auth_digests = template.tx_auth_digests.as_ref().map_err(|reason| {
+                SetCustomMiningJobError::new(
+                    request.channel_id,
+                    request.request_id,
+                    SetCustomMiningJobErrorCode::Other,
+                    format!("pool cannot compute its template's block commitments: {reason}"),
+                )
+            })?;
+            if tx_auth_digests.len() != template.txids.len() {
+                return Err(SetCustomMiningJobError::new(
+                    request.channel_id,
+                    request.request_id,
+                    SetCustomMiningJobErrorCode::Other,
+                    format!(
+                        "pool template has {} txids but {} auth digests",
+                        template.txids.len(),
+                        tx_auth_digests.len()
+                    ),
+                ));
+            }
             let expected_block_commitments = recompute_coinbase_only_block_commitments(
                 &request.coinbase_tx,
                 template.chain_history_root,
                 template.consensus_branch_id,
+                tx_auth_digests,
             )
             .map_err(|reason| {
                 SetCustomMiningJobError::new(
@@ -2381,6 +2436,7 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
+                tx_auth_digests: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
             })
             .await;
@@ -2425,6 +2481,7 @@ mod tests {
             &coinbase_tx,
             chain_history_root,
             consensus_branch_id,
+            &[],
         )
         .unwrap();
         assert_ne!(declared_block_commitments, [0xcc; 32]);
@@ -2437,6 +2494,7 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
+                tx_auth_digests: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
                 chain_history_root,
                 consensus_branch_id,
@@ -2465,6 +2523,170 @@ mod tests {
         assert!(response.is_ok());
     }
 
+    /// The legacy-reward Zakura v7 coinbase vector.
+    const V7_COINBASE_HEX: &str = "0700008020a387879230e142c1c62d0002000070d0aff6ffffffff0100902f500900000000020000260001902f5009000000001976a914000102030405060708090a0b0c0d0e0f1011121388ac000001000fc1c62d00902f50090000000000000000";
+    /// Txids (internal order) of the five non-coinbase Zakura v7 vectors.
+    const V7_TXIDS: [&str; 5] = [
+        "25ee0e74580b4ed2137976abceec4499b05f603d17c3669894f40f477565cc05",
+        "637ddaf4b7d5ad788187cf0c057d8bf8f41ee629c925941c97deb35f266d4892",
+        "584e00ab0ab7c747674f0b6f0c0dfdd403b2da2481ea94bd1f7cfa7af033c51a",
+        "d765acc70476c25586e2abb1a03674ad656112465515558bb320f6df3996093d",
+        "4feb6f42b6ce2018e3eea83103bdd1116a5e09f443074cee1f8d21292fc1449e",
+    ];
+    /// Zakura's auth digests (internal order) of the same five transactions.
+    const V7_AUTH_DIGESTS: [&str; 5] = [
+        "68c31a4d61fdbbbb23acef12ac3c6eb95fd49de9ff628d4333084bda73fe7e30",
+        "0f968d61ff4c9d5931e9cfdac5e841aafbd17f5350e38c21f83939ed44440c4d",
+        "2a5ae1e9d88ae7ba0d105bc14731b5818e451f08a901ddbeef756ab6026a332c",
+        "a31f3d6baf41ab48d649e172bf76070544f4d7b37cb3a2d2f84a62dda03d7304",
+        "df4276f821e13d2ffcf85740200d133d20689c8175f8df1c3d2afddfd9f21351",
+    ];
+    /// `hashBlockCommitments` for the history root `[0x42; 32]` over that
+    /// coinbase and those five transactions, from Zakura's auth digests and
+    /// `notes/jd-auth-root-oracle.py` (ZIP 244); and the coinbase-only value.
+    const V7_SIX_TX_BLOCK_COMMITMENTS: &str =
+        "f0264b7959fd6f99a993a929496b7e6c44236984724e8209c176852e7bec0a25";
+    const V7_COINBASE_ONLY_BLOCK_COMMITMENTS: &str =
+        "12ffb41a619f30a8bb1f82375769bae7fb040cbd41f3cbf703150d8bebae75a7";
+
+    fn hash32(hex_str: &str) -> [u8; 32] {
+        hex::decode(hex_str).unwrap().try_into().unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_declare_job_commitments_cover_the_pool_template_transactions() {
+        let config = test_config();
+        let payout_tracker = Arc::new(PayoutTracker::default());
+        let server = JdServer::new(config, payout_tracker);
+
+        let prev_hash = [0xaa; 32];
+        let coinbase_tx = hex::decode(V7_COINBASE_HEX).unwrap();
+        let consensus_branch_id = zcash_coinbase::tx_parse::parse_transaction(&coinbase_tx)
+            .unwrap()
+            .consensus_branch_id
+            .unwrap();
+        let txids: Vec<[u8; 32]> = V7_TXIDS.iter().map(|t| hash32(t)).collect();
+        server
+            .set_current_template(CurrentTemplateContext {
+                version: 5,
+                prev_hash,
+                block_commitments: [0xcc; 32],
+                bits: 0x1d00ffff,
+                time: 1700000000,
+                txids: txids.clone(),
+                tx_auth_digests: Ok(V7_AUTH_DIGESTS.iter().map(|d| hash32(d)).collect()),
+                coinbase_tx_len: coinbase_tx.len(),
+                chain_history_root: [0x42; 32],
+                consensus_branch_id,
+            })
+            .await;
+        let merkle_root = TemplateValidator::compute_merkle_root(&coinbase_tx, &txids).unwrap();
+
+        let declare = |request_id: u32, block_commitments: [u8; 32]| {
+            let token = server
+                .handle_allocate_token(1, "test-miner", JobDeclarationMode::CoinbaseOnly)
+                .unwrap()
+                .mining_job_token;
+            server.handle_declare_job(SetCustomMiningJob {
+                channel_id: 1,
+                request_id,
+                mining_job_token: token,
+                version: 5,
+                prev_hash,
+                merkle_root,
+                block_commitments,
+                coinbase_tx: coinbase_tx.clone(),
+                time: 1700000000,
+                bits: 0x1d00ffff,
+            })
+        };
+
+        // Commitments over the coinbase alone do not match the block body.
+        let error = declare(20, hash32(V7_COINBASE_ONLY_BLOCK_COMMITMENTS))
+            .await
+            .unwrap_err();
+        assert_eq!(error.error_code, SetCustomMiningJobErrorCode::Other);
+        // Commitments over the coinbase and the template transactions do.
+        let response = declare(21, hash32(V7_SIX_TX_BLOCK_COMMITMENTS)).await;
+        assert!(response.is_ok(), "{:?}", response.err());
+    }
+
+    #[tokio::test]
+    async fn test_declare_job_is_refused_when_the_pool_has_no_template_auth_digests() {
+        let coinbase_tx = hex::decode(V7_COINBASE_HEX).unwrap();
+        let consensus_branch_id = zcash_coinbase::tx_parse::parse_transaction(&coinbase_tx)
+            .unwrap()
+            .consensus_branch_id
+            .unwrap();
+        let txids: Vec<[u8; 32]> = V7_TXIDS.iter().map(|t| hash32(t)).collect();
+        let digests: Vec<[u8; 32]> = V7_AUTH_DIGESTS.iter().map(|d| hash32(d)).collect();
+        for (tx_auth_digests, expected) in [
+            (
+                Err("template transaction 3 is not valid hex".to_string()),
+                "pool cannot compute its template's block commitments",
+            ),
+            (Ok(digests[..4].to_vec()), "5 txids but 4 auth digests"),
+        ] {
+            let server = JdServer::new(test_config(), Arc::new(PayoutTracker::default()));
+            let prev_hash = [0xaa; 32];
+            server
+                .set_current_template(CurrentTemplateContext {
+                    version: 5,
+                    prev_hash,
+                    block_commitments: [0xcc; 32],
+                    bits: 0x1d00ffff,
+                    time: 1700000000,
+                    txids: txids.clone(),
+                    tx_auth_digests,
+                    coinbase_tx_len: coinbase_tx.len(),
+                    chain_history_root: [0x42; 32],
+                    consensus_branch_id,
+                })
+                .await;
+            let token = server
+                .handle_allocate_token(1, "test-miner", JobDeclarationMode::CoinbaseOnly)
+                .unwrap()
+                .mining_job_token;
+            let error = server
+                .handle_declare_job(SetCustomMiningJob {
+                    channel_id: 1,
+                    request_id: 22,
+                    mining_job_token: token,
+                    version: 5,
+                    prev_hash,
+                    merkle_root: TemplateValidator::compute_merkle_root(&coinbase_tx, &txids)
+                        .unwrap(),
+                    block_commitments: hash32(V7_SIX_TX_BLOCK_COMMITMENTS),
+                    coinbase_tx: coinbase_tx.clone(),
+                    time: 1700000000,
+                    bits: 0x1d00ffff,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.error_code, SetCustomMiningJobErrorCode::Other);
+            assert!(
+                error.error_message.contains(expected),
+                "{}",
+                error.error_message
+            );
+        }
+    }
+
+    #[test]
+    fn template_auth_digests_from_hex_name_the_transaction_that_fails() {
+        let err = CurrentTemplateContext::tx_auth_digests_from_hex(["zz"]).unwrap_err();
+        assert!(
+            err.contains("template transaction 0 is not valid hex"),
+            "{err}"
+        );
+        let err = CurrentTemplateContext::tx_auth_digests_from_hex(["07000080"]).unwrap_err();
+        assert!(err.contains("block transaction 0"), "{err}");
+        assert_eq!(
+            CurrentTemplateContext::tx_auth_digests_from_hex(std::iter::empty()).unwrap(),
+            Vec::<[u8; 32]>::new()
+        );
+    }
+
     #[tokio::test]
     async fn test_declare_job_rejects_tampered_block_commitments() {
         let config = test_config();
@@ -2479,6 +2701,7 @@ mod tests {
             &coinbase_tx,
             chain_history_root,
             consensus_branch_id,
+            &[],
         )
         .unwrap();
         declared_block_commitments[0] ^= 0x01;
@@ -2491,6 +2714,7 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
+                tx_auth_digests: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
                 chain_history_root,
                 consensus_branch_id,
@@ -3240,6 +3464,7 @@ mod tests {
                         bits: 0x1d00ffff,
                         time: 1700000000,
                         txids: vec![],
+                        tx_auth_digests: Ok(vec![]),
                         coinbase_tx_len: 100,
                     })
                     .await;

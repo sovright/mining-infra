@@ -956,6 +956,16 @@ impl PoolServer {
             .filter_map(|tx| zcash_template_provider::types::Hash256::from_hex(&tx.hash).ok())
             .map(|hash| hash.0)
             .collect();
+        let tx_auth_digests = CurrentTemplateContext::tx_auth_digests_from_hex(
+            template.transactions.iter().map(|tx| tx.data.as_str()),
+        );
+        if let Err(reason) = &tx_auth_digests {
+            warn!(
+                height,
+                %reason,
+                "cannot compute template auth digests; Coinbase-Only declarations for this template will be refused"
+            );
+        }
         self.jd_server
             .set_current_template(CurrentTemplateContext {
                 version: template.header.version,
@@ -966,6 +976,7 @@ impl PoolServer {
                 bits: template.header.bits,
                 time: template.header.time,
                 txids: template_txids,
+                tx_auth_digests,
                 coinbase_tx_len: template.coinbase.len(),
             })
             .await;

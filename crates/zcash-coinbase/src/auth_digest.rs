@@ -10,7 +10,10 @@ pub const AUTH_DATA_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashAuthDatHash";
 /// Compute the auth data Merkle root from a list of per-transaction auth digests.
 ///
 /// Uses a binary Merkle tree with BLAKE2b-256 personalized with `ZcashAuthDatHash`.
-/// The leaf list is padded to the next power of two by repeating the last element.
+/// The leaf list is padded to the next power of two with `[0u8; 32]` leaves, as
+/// ZIP 244 specifies ("padded with leaves having the 'null' hash value") and
+/// Zakura computes it (`AuthDataRoot::from_iter` in `zakura-chain`). A single
+/// leaf is the root.
 pub fn compute_auth_data_root(tx_auth_digests: &[[u8; 32]]) -> [u8; 32] {
     assert!(!tx_auth_digests.is_empty(), "need at least one auth digest");
 
@@ -18,9 +21,7 @@ pub fn compute_auth_data_root(tx_auth_digests: &[[u8; 32]]) -> [u8; 32] {
     let n = tx_auth_digests.len().next_power_of_two();
     let mut layer: Vec<[u8; 32]> = Vec::with_capacity(n);
     layer.extend_from_slice(tx_auth_digests);
-    while layer.len() < n {
-        layer.push(*tx_auth_digests.last().unwrap());
-    }
+    layer.resize(n, [0u8; 32]);
 
     // Build tree bottom-up
     while layer.len() > 1 {
@@ -75,16 +76,53 @@ mod tests {
         assert_eq!(root, expected_bytes);
     }
 
+    /// Roots of the leaves `[i; 32]`, i = 1..=n, as ZIP 244 defines them and
+    /// Zakura computes them (`AuthDataRoot::from_iter`, padding with `[0u8; 32]`).
+    /// The values come from `notes/jd-auth-root-oracle.py`, a separate Python
+    /// implementation, not from this module.
+    #[test]
+    fn auth_data_root_matches_zip_244_for_any_leaf_count() {
+        for (n, expected) in [
+            (
+                1,
+                "0101010101010101010101010101010101010101010101010101010101010101",
+            ),
+            (
+                2,
+                "754f093fbd3f95959470193b4ecb0c1c4a836b644d8a3fe0506ef92bbee2d490",
+            ),
+            (
+                3,
+                "63ff4fbeadfc7fc7e7eafecd624b59f292c84c3fda5662f9ffcf5e9b041ccc21",
+            ),
+            (
+                5,
+                "8e21cedae70e9db0db062224d753920c37ab33bc40d00980993152a45765445c",
+            ),
+            (
+                6,
+                "a9067618db0df9a6f1a38c005bb39b97652c05c4f6ace48de6dcb304491397b2",
+            ),
+        ] {
+            let leaves: Vec<[u8; 32]> = (1..=n).map(|i| [i as u8; 32]).collect();
+            assert_eq!(
+                hex::encode(compute_auth_data_root(&leaves)),
+                expected,
+                "{n} leaves"
+            );
+        }
+    }
+
     #[test]
     fn auth_data_merkle_root_pads_to_power_of_two() {
         let d1 = [0x01u8; 32];
         let d2 = [0x02u8; 32];
         let d3 = [0x03u8; 32];
 
-        // 3 digests should be padded to 4 by repeating d3
-        // Layer 0: [d1, d2, d3, d3]
-        // Layer 1: [H(d1||d2), H(d3||d3)]
-        // Root: H(H(d1||d2) || H(d3||d3))
+        // 3 digests are padded to 4 with a null leaf (ZIP 244)
+        // Layer 0: [d1, d2, d3, 0]
+        // Layer 1: [H(d1||d2), H(d3||0)]
+        // Root: H(H(d1||d2) || H(d3||0))
 
         let hash_pair = |a: &[u8; 32], b: &[u8; 32]| -> [u8; 32] {
             let mut data = Vec::with_capacity(64);
@@ -100,7 +138,7 @@ mod tests {
         };
 
         let left = hash_pair(&d1, &d2);
-        let right = hash_pair(&d3, &d3);
+        let right = hash_pair(&d3, &[0u8; 32]);
         let expected = hash_pair(&left, &right);
 
         let root = compute_auth_data_root(&[d1, d2, d3]);

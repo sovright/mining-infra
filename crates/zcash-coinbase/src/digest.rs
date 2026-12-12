@@ -39,7 +39,18 @@ pub enum DigestError {
         "coinbase consensus branch {coinbase:#010x} does not match the template's {template:#010x}"
     )]
     BranchMismatch { coinbase: u32, template: u32 },
+    /// A non-coinbase transaction of the block, counted from 0 after the coinbase.
+    #[error("block transaction {index}: {source}")]
+    BlockTransaction {
+        index: usize,
+        #[source]
+        source: Box<DigestError>,
+    },
 }
+
+/// What a v4 or earlier transaction contributes to a block's auth data root
+/// (ZIP 244: "32 bytes of 0xFF ... in place of the authorizing data commitment").
+pub const PRE_V5_AUTH_DIGEST_PLACEHOLDER: [u8; 32] = [0xFF; 32];
 
 fn version(raw: &[u8]) -> Result<u32, DigestError> {
     let header: [u8; 4] = raw
@@ -94,15 +105,59 @@ pub fn auth_digest(raw: &[u8]) -> Result<[u8; 32], DigestError> {
     auth_commitment(&read_exact(raw)?)
 }
 
-/// The auth data root of a block whose only transaction is `coinbase`, as used
-/// for Coinbase-Only job declarations.
+/// The auth data root of a block whose only transaction is `coinbase`.
+///
+/// This is [`block_auth_data_root`] with no other transactions. It is the
+/// block's root only when the block has no other transactions.
+pub fn coinbase_only_auth_data_root(
+    coinbase: &[u8],
+    template_branch_id: u32,
+) -> Result<[u8; 32], DigestError> {
+    block_auth_data_root(coinbase, template_branch_id, &[])
+}
+
+/// The leaf a block transaction contributes to the block's auth data root: its
+/// auth digest (ZIP 244 for v5 and v6, ZIP 248 for v7), or
+/// [`PRE_V5_AUTH_DIGEST_PLACEHOLDER`] for v4 and earlier.
+///
+/// The transaction is read whole from `raw`, the bytes the block carries; a
+/// transaction that does not parse, or has trailing bytes, is refused.
+pub fn block_auth_digest(raw: &[u8]) -> Result<[u8; 32], DigestError> {
+    let version = version(raw)?;
+    let tx = read_exact(raw)?;
+    if version < 5 {
+        return Ok(PRE_V5_AUTH_DIGEST_PLACEHOLDER);
+    }
+    auth_commitment(&tx)
+}
+
+/// [`block_auth_digest`] of each transaction, in order. The first that fails is
+/// reported with its index; none is skipped.
+pub fn block_auth_digests<T: AsRef<[u8]>>(
+    transactions: &[T],
+) -> Result<Vec<[u8; 32]>, DigestError> {
+    transactions
+        .iter()
+        .enumerate()
+        .map(|(index, tx)| {
+            block_auth_digest(tx.as_ref()).map_err(|source| DigestError::BlockTransaction {
+                index,
+                source: Box::new(source),
+            })
+        })
+        .collect()
+}
+
+/// The auth data root of a block made of `coinbase` followed by transactions
+/// whose [`block_auth_digest`]s are `tx_auth_digests`, in block order.
 ///
 /// The coinbase must carry the template's consensus branch: a coinbase built
 /// for another network upgrade commits to the wrong branch and Zebra rejects
 /// the block.
-pub fn coinbase_only_auth_data_root(
+pub fn block_auth_data_root(
     coinbase: &[u8],
     template_branch_id: u32,
+    tx_auth_digests: &[[u8; 32]],
 ) -> Result<[u8; 32], DigestError> {
     let version = version(coinbase)?;
     if version < 5 {
@@ -116,5 +171,8 @@ pub fn coinbase_only_auth_data_root(
             template: template_branch_id,
         });
     }
-    Ok(compute_auth_data_root(&[auth_commitment(&tx)?]))
+    let mut leaves = Vec::with_capacity(1 + tx_auth_digests.len());
+    leaves.push(auth_commitment(&tx)?);
+    leaves.extend_from_slice(tx_auth_digests);
+    Ok(compute_auth_data_root(&leaves))
 }
