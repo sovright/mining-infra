@@ -57,6 +57,13 @@ user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
 
+[[publisher.orchard]]
+version = "0.17.0-pre.0"
+when = "2026-12-09"
+user-id = 169181
+user-login = "nuttycom"
+user-name = "Kris Nuttycombe"
+
 [[publisher.quinn-proto]]
 version = "0.11.19"
 when = "2026-09-30"
@@ -77,6 +84,20 @@ when = "2026-08-19"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
+
+[[publisher.sapling-crypto]]
+version = "0.10.0-pre.0"
+when = "2026-12-09"
+user-id = 169181
+user-login = "nuttycom"
+user-name = "Kris Nuttycombe"
+
+[[publisher.sinsemilla]]
+version = "0.2.1"
+when = "2026-11-26"
+user-id = 6289
+user-login = "str4d"
+user-name = "Jack Grigg"
 
 [[publisher.toml_datetime]]
 version = "0.6.11"
@@ -391,6 +412,27 @@ trusted-publisher = "github:zakura-core/common"
 version = "0.0.1"
 when = "2026-11-01"
 trusted-publisher = "github:zakura-core/common"
+
+[[publisher.zcash_primitives]]
+version = "0.32.0-pre.1"
+when = "2026-12-11"
+user-id = 169181
+user-login = "nuttycom"
+user-name = "Kris Nuttycombe"
+
+[[publisher.zcash_protocol]]
+version = "0.12.0-pre.1"
+when = "2026-12-10"
+user-id = 169181
+user-login = "nuttycom"
+user-name = "Kris Nuttycombe"
+
+[[publisher.zcash_transparent]]
+version = "0.13.0-pre.1"
+when = "2026-12-11"
+user-id = 169181
+user-login = "nuttycom"
+user-name = "Kris Nuttycombe"
 
 [[audits.bytecode-alliance.wildcard-audits.arbitrary]]
 who = "Nick Fitzgerald <fitzgen@gmail.com>"

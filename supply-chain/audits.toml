@@ -1,7 +1,17 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.zcash_encoding]]
+who = "Claude <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "0.5.0 -> 0.6.0-pre.0"
+notes = "Reviewed for the NU8 bump at the maintainer's request (PR #150). Adds Vector::read_bytes/write_bytes (reads in bounded 4 KiB chunks, so a declared length cannot force a large allocation), a typed ReverseHexError with an explicit length check, a criterion bench and tests. No unsafe code (crate keeps deny(unsafe_code)), no build script, no file, network or process access."
+
+[[audits.zcash_script]]
+who = "Claude <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "0.6.0 -> 0.7.0-pre.0"
+notes = "Reviewed for the NU8 bump at the maintainer's request (PR #150). Adds the post-quantum script evaluator (pq.rs, ZIP 248 rules, new opcodes and limits), a stack byte counter, the SigHashAllOnly flag and script iterator tests; new dependency blake2b_simd. The crate-level allow(unsafe_code) is unchanged from 0.6.0 and no new unsafe blocks appear. No build script, no file, network or process access."
 
 [[trusted.chrono]]
 criteria = "safe-to-deploy"
@@ -16,6 +26,13 @@ user-id = 169181 # Kris Nuttycombe (nuttycom)
 start = "2023-02-28"
 end = "2027-11-15"
 notes = "Publisher already trusted for safe-to-deploy by the imported Mozilla, Bytecode Alliance, ISRG or Zcash audit sets."
+
+[[trusted.orchard]]
+criteria = "safe-to-deploy"
+user-id = 169181 # Kris Nuttycombe (nuttycom)
+start = "2024-08-12"
+end = "2027-12-12"
+notes = "Critical crate (see supply-chain/README.md); trusting the upstream publisher for the NU8 librustzcash prereleases, as chosen by the maintainer."
 
 [[trusted.quinn-proto]]
 criteria = "safe-to-deploy"
@@ -37,6 +54,20 @@ user-id = 3618 # David Tolnay (dtolnay)
 start = "2019-05-05"
 end = "2027-11-15"
 notes = "Publisher already trusted for safe-to-deploy by the imported Mozilla, Bytecode Alliance, ISRG or Zcash audit sets."
+
+[[trusted.sapling-crypto]]
+criteria = "safe-to-deploy"
+user-id = 169181 # Kris Nuttycombe (nuttycom)
+start = "2024-08-12"
+end = "2027-12-12"
+notes = "Critical crate (see supply-chain/README.md); trusting the upstream publisher for the NU8 librustzcash prereleases, as chosen by the maintainer."
+
+[[trusted.sinsemilla]]
+criteria = "safe-to-deploy"
+user-id = 6289 # Jack Grigg (str4d)
+start = "2024-12-13"
+end = "2027-12-12"
+notes = "Critical crate (see supply-chain/README.md); trusting the upstream publisher for the NU8 librustzcash prereleases, as chosen by the maintainer."
 
 [[trusted.toml_datetime]]
 criteria = "safe-to-deploy"
@@ -324,3 +355,24 @@ trusted-publisher = "github:zakura-core/common"
 start = "2026-11-01"
 end = "2027-11-15"
 notes = "Zakura crate (Zakura native block source, #143). Published by Zakura's own release workflow via crates.io trusted publishing. Zakura releases a new major every few days, so publisher trust instead of per-version exemptions; zakura-equihash is on the critical-crate list (supply-chain/README.md) and must not be exempted."
+
+[[trusted.zcash_primitives]]
+criteria = "safe-to-deploy"
+user-id = 169181 # Kris Nuttycombe (nuttycom)
+start = "2024-08-20"
+end = "2027-12-12"
+notes = "Critical crate (see supply-chain/README.md); trusting the upstream publisher for the NU8 librustzcash prereleases, as chosen by the maintainer."
+
+[[trusted.zcash_protocol]]
+criteria = "safe-to-deploy"
+user-id = 169181 # Kris Nuttycombe (nuttycom)
+start = "2024-01-27"
+end = "2027-12-12"
+notes = "Critical crate (see supply-chain/README.md); trusting the upstream publisher for the NU8 librustzcash prereleases, as chosen by the maintainer."
+
+[[trusted.zcash_transparent]]
+criteria = "safe-to-deploy"
+user-id = 169181 # Kris Nuttycombe (nuttycom)
+start = "2024-12-17"
+end = "2027-12-12"
+notes = "Critical crate (see supply-chain/README.md); trusting the upstream publisher for the NU8 librustzcash prereleases, as chosen by the maintainer."

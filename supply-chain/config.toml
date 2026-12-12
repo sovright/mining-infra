@@ -680,10 +680,6 @@ criteria = "safe-to-deploy"
 version = "0.21.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.orchard]]
-version = "0.16.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.ordered-float]]
 version = "4.6.0"
 criteria = "safe-to-deploy"
@@ -896,10 +892,6 @@ criteria = "safe-to-deploy"
 version = "1.0.6"
 criteria = "safe-to-deploy"
 
-[[exemptions.sapling-crypto]]
-version = "0.9.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.schannel]]
 version = "0.1.29"
 criteria = "safe-to-deploy"
@@ -946,10 +938,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.signal-hook-registry]]
 version = "1.4.8"
-criteria = "safe-to-deploy"
-
-[[exemptions.sinsemilla]]
-version = "0.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.siphasher]]
@@ -1328,24 +1316,12 @@ criteria = "safe-to-deploy"
 version = "0.5.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.zcash_primitives]]
-version = "0.31.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.zcash_protocol]]
-version = "0.11.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.zcash_script]]
 version = "0.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zcash_spec]]
 version = "0.2.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.zcash_transparent]]
-version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zerocopy]]
