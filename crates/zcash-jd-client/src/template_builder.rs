@@ -122,8 +122,12 @@ impl TemplateBuilder {
 
     /// The pool output in a v7 (NU8) coinbase. Its outputs sit in a
     /// length-prefixed transparent bundle, so they are rewritten through
-    /// `zcash_coinbase` rather than spliced, and only when the miner reward can
-    /// only be in a legacy output; see
+    /// `zcash_coinbase` rather than spliced.
+    ///
+    /// The pool script goes on the first legacy output, taken as the miner
+    /// reward because Zakura's `getblocktemplate` writes the reward first. A
+    /// coinbase where, in that order, the reward may be elsewhere (a
+    /// post-quantum output or a shielded bundle) is refused; see
     /// [`zcash_coinbase::builder::replace_v7_coinbase_outputs`].
     fn build_v7_coinbase(&self, coinbase: &[u8]) -> Result<Vec<u8>> {
         let refused = |e: zcash_coinbase::builder::BuilderError| {

@@ -186,7 +186,7 @@ fn replace_v7_coinbase_data(raw: &[u8], data: &[u8]) -> Result<Vec<u8>, BuilderE
     Ok(out)
 }
 
-/// A v7 coinbase whose miner reward can only be in a legacy transparent output,
+/// A v7 coinbase that passed the checks in [`read_legacy_reward_v7_coinbase`],
 /// as read.
 struct LegacyRewardV7Coinbase {
     branch: u32,
@@ -199,15 +199,23 @@ struct LegacyRewardV7Coinbase {
     transparent: usize,
 }
 
-/// Read a v7 coinbase and refuse it unless its miner reward can only be in a
-/// legacy transparent output.
+/// Read a v7 coinbase and refuse the ones whose first legacy output may not be
+/// the miner reward.
 ///
-/// A v4-v6 coinbase as the JD path sees it pays the miner in a legacy output.
-/// A v7 coinbase can instead pay through a post-quantum output or a shielded
-/// bundle, and then its first legacy output can be a funding stream or a
-/// zero-value commitment (BPv1 `BP`, miner mesh `MR`). Which output a pool
-/// should take in that case is not decided here, so such a coinbase is
-/// refused rather than guessed at.
+/// That the first legacy output is the reward is an assumption, taken from how
+/// Zakura's `getblocktemplate` (`new_coinbase` in `zakura-rpc`) builds a
+/// coinbase: it adds the reward first, to an Ironwood output, a post-quantum
+/// output or a legacy output, then the funding streams, then the zero-value
+/// BPv1 `BP` and miner mesh `MR` outputs. Consensus does not fix this order,
+/// and these checks do not prove it: another node, or a later Zakura, could
+/// write a different one.
+///
+/// The checks only exclude the coinbases where, in that order, something else
+/// would come first. A coinbase with a post-quantum output or a shielded or
+/// uninterpreted bundle may pay its reward there, and its first legacy output
+/// can then be a funding stream or a commitment. Which output a pool should
+/// take in that case is not decided here, so such a coinbase is refused rather
+/// than guessed at.
 fn read_legacy_reward_v7_coinbase(raw: &[u8]) -> Result<LegacyRewardV7Coinbase, BuilderError> {
     use zcash_primitives::transaction::bytes::{
         TransactionBodyBytes, TransactionBytes, V7EffectBundleBytes,
@@ -281,7 +289,9 @@ fn read_legacy_reward_v7_coinbase(raw: &[u8]) -> Result<LegacyRewardV7Coinbase, 
 }
 
 /// The legacy transparent outputs `(value, scriptPubKey)` of a v7 coinbase
-/// whose miner reward can only be in one of them, in order.
+/// that passes the checks in `read_legacy_reward_v7_coinbase`, in order.
+/// The first of them is taken as the miner reward on the assumption that
+/// function describes.
 ///
 /// Refused as [`replace_v7_coinbase_outputs`] refuses.
 pub fn v7_coinbase_legacy_outputs(raw: &[u8]) -> Result<Vec<(u64, Vec<u8>)>, BuilderError> {
@@ -302,8 +312,10 @@ pub fn v7_coinbase_legacy_outputs(raw: &[u8]) -> Result<Vec<(u64, Vec<u8>)>, Bui
         .collect()
 }
 
-/// Replace the legacy transparent outputs of a v7 (ZIP 248) coinbase whose
-/// miner reward can only be in one of them.
+/// Replace the legacy transparent outputs of a v7 (ZIP 248) coinbase that
+/// passes the checks in `read_legacy_reward_v7_coinbase`. Which output is
+/// the reward is the caller's assumption, described there; this function
+/// does not check it.
 ///
 /// Only the legacy output list changes. Their total must stay the same: the
 /// value pool deltas, the coinbase bundle and every other entry are written
