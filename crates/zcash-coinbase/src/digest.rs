@@ -1,6 +1,7 @@
-//! Transaction IDs and ZIP 244 auth digests, from zcash_primitives.
+//! Transaction IDs and auth digests, from zcash_primitives.
 //!
-//! v5 and later txids are ZIP 244 BLAKE2b digests, not SHA256d, and a coinbase
+//! v5 and v6 txids are ZIP 244 BLAKE2b digests and v7 (NU8) txids are ZIP 248
+//! digests, none of them SHA256d, and a coinbase
 //! auth digest covers its real shielded authorization (mainnet coinbases carry
 //! funding-stream outputs; NU7 coinbases can carry Ironwood actions). Both are
 //! taken from `zcash_primitives` rather than recomputed here.
@@ -15,8 +16,9 @@ use zcash_protocol::consensus::BranchId;
 use crate::auth_digest::compute_auth_data_root;
 
 /// Passed to `Transaction::read`. Only v4 and earlier use it (for the Sapling
-/// sighash); v5 and later read their branch from their own bytes.
-const READER_BRANCH_HINT: BranchId = BranchId::Nu7;
+/// sighash); v5 and later read their branch from their own bytes. NU8 is the
+/// newest branch the pinned reader knows, the same hint `sovright-relay` uses.
+const READER_BRANCH_HINT: BranchId = BranchId::Nu8;
 
 #[derive(Error, Debug)]
 pub enum DigestError {
@@ -28,6 +30,11 @@ pub enum DigestError {
     TrailingBytes { bytes: usize },
     #[error("v{version} transactions have no ZIP 244 auth digest, and are invalid after NU7")]
     NoAuthDigest { version: u32 },
+    /// `zcash_primitives` could not compute the authorizing data commitment.
+    /// `Transaction::read` refuses the v7 bundles that cause this, so it is not
+    /// expected for a transaction that parsed.
+    #[error("authorizing data commitment: {0}")]
+    AuthCommitment(String),
     #[error(
         "coinbase consensus branch {coinbase:#010x} does not match the template's {template:#010x}"
     )]
@@ -55,14 +62,18 @@ fn read_exact(raw: &[u8]) -> Result<Transaction, DigestError> {
     Ok(tx)
 }
 
-fn auth_commitment(tx: &Transaction) -> [u8; 32] {
-    tx.auth_commitment()
+fn auth_commitment(tx: &Transaction) -> Result<[u8; 32], DigestError> {
+    let commitment = tx
+        .auth_commitment(&())
+        .map_err(|e| DigestError::AuthCommitment(format!("{e:?}")))?;
+    Ok(commitment
         .as_bytes()
         .try_into()
-        .expect("ZIP 244 auth digests are 32 bytes")
+        .expect("ZIP 244 and ZIP 248 auth digests are 32 bytes"))
 }
 
-/// Internal-order txid: SHA256d for v4 and earlier, ZIP 244 for v5 and later.
+/// Internal-order txid: SHA256d for v4 and earlier, ZIP 244 for v5 and v6,
+/// ZIP 248 for v7.
 ///
 /// v4 and earlier stay SHA256d of the bytes, which is their txid by definition,
 /// so a v4 transaction does not have to be fully parseable to get one.
@@ -73,13 +84,14 @@ pub fn txid(raw: &[u8]) -> Result<[u8; 32], DigestError> {
     Ok(*read_exact(raw)?.txid().as_ref())
 }
 
-/// Internal-order ZIP 244 auth digest of a v5 or later transaction.
+/// Internal-order auth digest of a v5 or later transaction (ZIP 244 for v5 and
+/// v6, ZIP 248 for v7).
 pub fn auth_digest(raw: &[u8]) -> Result<[u8; 32], DigestError> {
     let version = version(raw)?;
     if version < 5 {
         return Err(DigestError::NoAuthDigest { version });
     }
-    Ok(auth_commitment(&read_exact(raw)?))
+    auth_commitment(&read_exact(raw)?)
 }
 
 /// The auth data root of a block whose only transaction is `coinbase`, as used
@@ -104,5 +116,5 @@ pub fn coinbase_only_auth_data_root(
             template: template_branch_id,
         });
     }
-    Ok(compute_auth_data_root(&[auth_commitment(&tx)]))
+    Ok(compute_auth_data_root(&[auth_commitment(&tx)?]))
 }

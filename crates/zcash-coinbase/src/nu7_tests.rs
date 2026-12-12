@@ -45,28 +45,32 @@ fn assert_matches_reference(parsed: &ParsedTx, raw: &[u8]) {
         .transparent_bundle()
         .expect("coinbase has a transparent bundle");
 
-    assert_eq!(parsed.inputs.len(), bundle.vin.len());
-    for (ours, theirs) in parsed.inputs.iter().zip(&bundle.vin) {
-        let mut a = Vec::new();
-        a.extend_from_slice(&ours.prevout_hash);
-        a.extend_from_slice(&ours.prevout_index.to_le_bytes());
-        push_compact_size(&mut a, ours.script_sig.len() as u64);
-        a.extend_from_slice(&ours.script_sig);
-        a.extend_from_slice(&ours.sequence.to_le_bytes());
-        let mut b = Vec::new();
-        theirs.write(&mut b).unwrap();
-        assert_eq!(a, b, "input");
+    assert_eq!(parsed.inputs.len(), bundle.vin().len());
+    // zcash_transparent 0.13 no longer serializes a single input or output, so
+    // every field is compared instead.
+    for (ours, theirs) in parsed.inputs.iter().zip(bundle.vin()) {
+        assert_eq!(
+            &ours.prevout_hash,
+            theirs.prevout().hash(),
+            "input prevout hash"
+        );
+        assert_eq!(
+            ours.prevout_index,
+            theirs.prevout().n(),
+            "input prevout index"
+        );
+        assert_eq!(ours.script_sig, theirs.script_sig().0.0, "input scriptSig");
+        assert_eq!(ours.sequence, theirs.sequence(), "input sequence");
     }
 
-    assert_eq!(parsed.outputs.len(), bundle.vout.len());
-    for (ours, theirs) in parsed.outputs.iter().zip(&bundle.vout) {
-        let mut a = Vec::new();
-        a.extend_from_slice(&ours.value.to_le_bytes());
-        push_compact_size(&mut a, ours.script_pubkey.len() as u64);
-        a.extend_from_slice(&ours.script_pubkey);
-        let mut b = Vec::new();
-        theirs.write(&mut b).unwrap();
-        assert_eq!(a, b, "output");
+    assert_eq!(parsed.outputs.len(), bundle.vout().len());
+    for (ours, theirs) in parsed.outputs.iter().zip(bundle.vout()) {
+        assert_eq!(ours.value, u64::from(theirs.value()), "output value");
+        assert_eq!(
+            ours.script_pubkey,
+            theirs.script_pubkey().0.0,
+            "output script"
+        );
     }
 }
 
@@ -132,7 +136,9 @@ fn spans_reassemble_the_transaction() {
     ] {
         let parsed = parse_transaction(&raw).unwrap();
         let (s0, s1) = parsed.input0_script_span.expect("one input");
-        let (o0, o1) = parsed.outputs_span;
+        let (o0, o1) = parsed
+            .outputs_span
+            .expect("a v4-v6 transaction has an output span");
         assert!(s0 < s1 && s1 <= o0 && o0 < o1 && o1 <= raw.len());
         let mut script = Vec::new();
         push_compact_size(&mut script, parsed.inputs[0].script_sig.len() as u64);

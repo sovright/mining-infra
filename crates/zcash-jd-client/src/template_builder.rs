@@ -248,7 +248,16 @@ fn write_compact_size(value: u64, out: &mut Vec<u8>) {
 fn parse_coinbase_outputs(tx: &[u8]) -> Result<CoinbaseOutputs> {
     let parsed = parse_transaction(tx)
         .map_err(|e| JdClientError::Protocol(format!("invalid coinbase transaction: {}", e)))?;
-    let (start, end) = parsed.outputs_span;
+    // A v7 (NU8) coinbase keeps its outputs in a length-prefixed transparent
+    // bundle and can pay the miner through a post-quantum output, so the v4-v6
+    // splice below does not apply. Which output a v7 rewrite should replace is not
+    // decided, so it is refused rather than guessed.
+    let (start, end) = parsed.outputs_span.ok_or_else(|| {
+        JdClientError::Protocol(format!(
+            "rewriting the outputs of a v{} coinbase is not supported",
+            parsed.version
+        ))
+    })?;
     let outputs = parsed
         .outputs
         .into_iter()
@@ -379,8 +388,8 @@ mod tests {
         assert_eq!(after.outputs.len(), before.outputs.len());
 
         // Bytes outside the outputs are unchanged, including the shielded bundles.
-        let (o0, o1) = before.outputs_span;
-        let (n0, n1) = after.outputs_span;
+        let (o0, o1) = before.outputs_span.expect("v6 has an output span");
+        let (n0, n1) = after.outputs_span.expect("v6 has an output span");
         assert_eq!(rebuilt[..n0], template.coinbase[..o0]);
         assert_eq!(rebuilt[n1..], template.coinbase[o1..]);
 
@@ -417,6 +426,61 @@ mod tests {
             builder
                 .block_commitments(&template, &template.coinbase)
                 .unwrap()
+        );
+    }
+
+    /// A template whose coinbase is the Zakura v7 (NU8) vector "coinbase paying
+    /// one PQ output", kept in `sovright-relay`.
+    fn v7_template() -> BlockTemplate {
+        let listed: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sovright-relay/tests/fixtures/zakura_v7_vectors.json"
+        ))
+        .unwrap();
+        let coinbase = listed["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["bundles"] == "coinbase paying one PQ output")
+            .map(|v| hex::decode(v["tx"].as_str().unwrap()).unwrap())
+            .unwrap();
+        let mut template = nu7_template();
+        template.consensus_branch_id = parse_transaction(&coinbase)
+            .unwrap()
+            .consensus_branch_id
+            .unwrap();
+        template.coinbase = coinbase;
+        template
+    }
+
+    #[test]
+    fn a_v7_coinbase_output_rewrite_is_refused_rather_than_guessed() {
+        let template = v7_template();
+        let builder = TemplateBuilder::new(POOL_SCRIPT.to_vec(), 256, None);
+        let err = builder.build_coinbase(&template).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("rewriting the outputs of a v7 coinbase is not supported"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_v7_template_coinbase_without_a_pool_output_is_declared_unchanged() {
+        let template = v7_template();
+        let builder = TemplateBuilder::new(vec![], 256, None);
+        let coinbase = builder.build_coinbase(&template).unwrap();
+        assert_eq!(coinbase, template.coinbase);
+        // Block commitments of a v7 coinbase come from its ZIP 248 auth digest.
+        let auth_digest = digest::auth_digest(&coinbase).unwrap();
+        assert_eq!(
+            builder.block_commitments(&template, &coinbase).unwrap(),
+            calculate_block_commitments_hash(
+                &template.chain_history_root,
+                &Hash256(zcash_coinbase::auth_digest::compute_auth_data_root(&[
+                    auth_digest
+                ])),
+            )
+            .0
         );
     }
 }

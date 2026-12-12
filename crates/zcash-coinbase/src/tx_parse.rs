@@ -4,6 +4,14 @@
 //! and records where input 0's scriptSig and the output list sit in the raw
 //! bytes, so callers can splice them without reserializing the rest.
 //!
+//! v7 (ZIP 248, NU8) transactions are read with `zcash_primitives` instead. A v7
+//! transaction is a map of bundles, each with its own length, and a v7 coinbase
+//! has no inputs: its height and miner-chosen bytes sit in a coinbase bundle. So a
+//! v7 transaction has no scriptSig or output span to splice, and
+//! [`ParsedTx::v7`] carries what the coinbase bundle and the post-quantum
+//! transparent fields hold. [`crate::builder`] edits a v7 coinbase through the
+//! `zcash_primitives` byte layer.
+//!
 //! The two layouts differ in field order:
 //!
 //! - v4: header, version group, inputs, outputs, lock_time, expiry, shielded data.
@@ -27,6 +35,10 @@ pub enum ParseError {
     InvalidCompactSize(usize),
     #[error("v{0} transaction without the overwinter flag")]
     MissingOverwinterFlag(u32),
+    #[error("v7 transaction does not parse: {0}")]
+    V7(String),
+    #[error("{0} bytes follow the v7 transaction")]
+    V7TrailingBytes(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -61,7 +73,31 @@ pub struct ParsedTx {
     /// `[start, end)` of input 0's scriptSig, including its CompactSize length.
     pub input0_script_span: Option<(usize, usize)>,
     /// `[start, end)` of the outputs, from the output count to the last output.
-    pub outputs_span: (usize, usize),
+    /// `None` for v7, whose outputs sit inside a length-prefixed bundle.
+    pub outputs_span: Option<(usize, usize)>,
+    /// What only a v7 transaction carries. `None` for v4, v5 and v6.
+    pub v7: Option<V7Fields>,
+}
+
+/// The parts of a v7 (ZIP 248) transaction that the v4-v6 fields cannot hold.
+#[derive(Debug, Clone)]
+pub struct V7Fields {
+    /// The coinbase bundle, present exactly when the transaction is a coinbase.
+    pub coinbase: Option<V7Coinbase>,
+    /// Post-quantum transparent inputs. They are not in [`ParsedTx::inputs`].
+    pub pq_input_count: usize,
+    /// Values of the post-quantum transparent outputs. They are not in
+    /// [`ParsedTx::outputs`], which holds only legacy (script) outputs.
+    pub pq_output_values: Vec<u64>,
+}
+
+/// A v7 coinbase bundle's height and miner-chosen bytes.
+#[derive(Debug, Clone)]
+pub struct V7Coinbase {
+    /// The block height, a field of its own (no height push).
+    pub block_height: u32,
+    /// `coinbaseData`: the bytes a miner chooses (ZIP 248).
+    pub coinbase_data: Vec<u8>,
 }
 
 /// Read a Bitcoin-style compact size integer from `data` at `*cursor`.
@@ -154,7 +190,8 @@ fn read_u64_le(data: &[u8], cursor: &mut usize) -> Result<u64, ParseError> {
     Ok(rdr.read_u64::<LittleEndian>().unwrap())
 }
 
-/// Parse the transparent part of a v4, v5 or v6 transaction.
+/// Parse the transparent part of a v4, v5 or v6 transaction, or a whole v7
+/// transaction.
 pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
     if data.len() < 4 {
         return Err(ParseError::TooShort {
@@ -173,7 +210,8 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
     let v5_layout = match version {
         4 => false,
         5 | 6 if is_overwinter_plus => true,
-        5 | 6 => return Err(ParseError::MissingOverwinterFlag(version)),
+        7 if is_overwinter_plus => return parse_v7(data),
+        5..=7 => return Err(ParseError::MissingOverwinterFlag(version)),
         _ => return Err(ParseError::UnsupportedVersion(version)),
     };
 
@@ -238,7 +276,7 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
             script_pubkey,
         });
     }
-    let outputs_span = (outputs_start, cursor);
+    let outputs_span = Some((outputs_start, cursor));
 
     if !v5_layout {
         lock_time = read_u32_le(data, &mut cursor)?;
@@ -266,6 +304,81 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
         consensus_branch_id,
         input0_script_span,
         outputs_span,
+        v7: None,
+    })
+}
+
+/// Reads a whole v7 transaction with `zcash_primitives`, refusing trailing bytes.
+fn parse_v7(data: &[u8]) -> Result<ParsedTx, ParseError> {
+    use zcash_primitives::transaction::Transaction;
+
+    let mut cursor = Cursor::new(data);
+    // v7 carries its own consensus branch; the hint is not used for it.
+    let tx = Transaction::read(&mut cursor, zcash_protocol::consensus::BranchId::Nu8)
+        .map_err(|e| ParseError::V7(e.to_string()))?;
+    let trailing = data.len() - cursor.position() as usize;
+    if trailing != 0 {
+        return Err(ParseError::V7TrailingBytes(trailing));
+    }
+
+    // The header is the version word and the version group id.
+    let version_group_id = u32::from_le_bytes(
+        data[4..8]
+            .try_into()
+            .expect("a parsed v7 transaction has a version group id"),
+    );
+
+    let (mut inputs, mut outputs, mut pq_input_count, mut pq_output_values) =
+        (Vec::new(), Vec::new(), 0, Vec::new());
+    if let Some(bundle) = tx.transparent_bundle() {
+        inputs = bundle
+            .vin()
+            .iter()
+            .map(|input| TxIn {
+                prevout_hash: *input.prevout().hash(),
+                prevout_index: input.prevout().n(),
+                script_sig: input.script_sig().0.0.clone(),
+                sequence: input.sequence(),
+            })
+            .collect();
+        outputs = bundle
+            .vout()
+            .iter()
+            .map(|output| TxOut {
+                value: u64::from(output.value()),
+                script_pubkey: output.script_pubkey().0.0.clone(),
+            })
+            .collect();
+        pq_input_count = bundle.pq_inputs().len();
+        pq_output_values = bundle
+            .pq_outputs()
+            .iter()
+            .map(|output| u64::from(output.value()))
+            .collect();
+    }
+    let coinbase = tx.coinbase_bundle().map(|bundle| V7Coinbase {
+        block_height: u32::from(bundle.block_height()),
+        coinbase_data: bundle.coinbase_data().to_vec(),
+    });
+
+    Ok(ParsedTx {
+        version: 7,
+        is_overwinter_plus: true,
+        version_group_id: Some(version_group_id),
+        inputs,
+        outputs,
+        lock_time: tx.lock_time(),
+        expiry_height: Some(u32::from(tx.expiry_height())),
+        raw: data.to_vec(),
+        trailing_data_offset: None,
+        consensus_branch_id: Some(u32::from(tx.consensus_branch_id())),
+        input0_script_span: None,
+        outputs_span: None,
+        v7: Some(V7Fields {
+            coinbase,
+            pq_input_count,
+            pq_output_values,
+        }),
     })
 }
 

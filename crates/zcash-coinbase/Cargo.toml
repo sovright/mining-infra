@@ -21,4 +21,5 @@ zcash_protocol.workspace = true
 test-support = []
 
 [dev-dependencies]
+serde_json.workspace = true
 zcash-pool-common = { path = "../zcash-pool-common", features = ["test-support"] }

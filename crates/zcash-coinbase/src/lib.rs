@@ -6,6 +6,8 @@ pub mod digest;
 pub mod fixtures;
 #[cfg(test)]
 mod nu7_tests;
+#[cfg(test)]
+mod nu8_tests;
 pub mod reward;
 pub mod tx_parse;
 pub mod validator;

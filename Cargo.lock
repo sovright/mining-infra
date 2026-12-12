@@ -5387,6 +5387,7 @@ dependencies = [
  "blake2b_simd",
  "byteorder",
  "hex",
+ "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.18",
  "tracing",
