@@ -606,6 +606,61 @@ mod tests {
     }
 
     #[test]
+    fn only_the_reward_script_changes_beside_funding_streams_and_commitments() {
+        // The legacy-reward vector has a single output, so its reward is split
+        // here into the reward and two funding streams (P2SH, P2PKH), and a
+        // BPv1 `BP` and a miner mesh `MR` output are added, in the order
+        // Zakura's getblocktemplate writes them. The total is unchanged.
+        let mut template = v7_template_of(LEGACY_REWARD_V7_COINBASE);
+        let vector_outputs =
+            zcash_coinbase::builder::v7_coinbase_legacy_outputs(&template.coinbase).unwrap();
+        assert_eq!(vector_outputs.len(), 1);
+        let (total, reward_script) = vector_outputs[0].clone();
+        let mut p2sh = vec![0xa9, 0x14];
+        p2sh.extend_from_slice(&[0x33; 20]);
+        p2sh.push(0x87);
+        let mut p2pkh = vec![0x76, 0xa9, 0x14];
+        p2pkh.extend_from_slice(&[0x44; 20]);
+        p2pkh.extend_from_slice(&[0x88, 0xac]);
+        let mut bp = vec![0x6a, 0x23, b'B', b'P', 0x01];
+        bp.extend_from_slice(&[0xc0; 32]);
+        let mut mr = vec![0x6a, 0x17, b'M', b'R', 0x01];
+        mr.extend_from_slice(&[0x55; 20]);
+        let declared = vec![
+            (total - 3_000, reward_script),
+            (2_000, p2sh),
+            (1_000, p2pkh),
+            (0, bp),
+            (0, mr),
+        ];
+        template.coinbase =
+            zcash_coinbase::builder::replace_v7_coinbase_outputs(&template.coinbase, &declared)
+                .unwrap();
+
+        let builder = TemplateBuilder::new(POOL_SCRIPT.to_vec(), 256, None);
+        let coinbase = builder.build_coinbase(&template).unwrap();
+
+        let after = zcash_coinbase::builder::v7_coinbase_legacy_outputs(&coinbase).unwrap();
+        assert_eq!(after.len(), declared.len());
+        assert_eq!(after[0], (total - 3_000, POOL_SCRIPT.to_vec()));
+        // Every other output, value and script, in the same place.
+        assert_eq!(after[1..], declared[1..]);
+        // Only the outputs moved: the rest is what the template had.
+        let before = parse_transaction(&template.coinbase).unwrap();
+        let after_tx = parse_transaction(&coinbase).unwrap();
+        assert_eq!(after_tx.expiry_height, before.expiry_height);
+        assert_eq!(after_tx.consensus_branch_id, before.consensus_branch_id);
+        let (a, b) = (
+            after_tx.v7.unwrap().coinbase.unwrap(),
+            before.v7.unwrap().coinbase.unwrap(),
+        );
+        assert_eq!(
+            (a.block_height, a.coinbase_data),
+            (b.block_height, b.coinbase_data)
+        );
+    }
+
+    #[test]
     fn zero_value_commitment_outputs_of_a_v7_coinbase_keep_their_bytes_and_place() {
         // A BPv1 commitment output as Zakura's getblocktemplate adds it: zero
         // value, `OP_RETURN PUSH_35 "BP" 01 || C`. The vector has none, so one is

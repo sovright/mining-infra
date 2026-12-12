@@ -454,3 +454,96 @@ fn a_v7_transaction_without_a_coinbase_bundle_takes_no_output_rewrite() {
         assert!(matches!(err, BuilderError::NotV7Coinbase), "{err}");
     }
 }
+
+/// The Zakura coinbase that pays its miner through a PQ output, with part of
+/// that value moved to a legacy P2SH output, as a funding stream would be. The
+/// transparent total, and so the value pool delta, is unchanged.
+fn a_pq_reward_coinbase_with_a_legacy_funding_stream() -> Vec<u8> {
+    use zcash_primitives::transaction::bytes::{
+        PqOutputBytes, TransparentEffectsBytes, TransparentOutputBytes,
+        TransparentOutputValueBytes, TransparentScriptBytes, V7TransactionBodyBytes,
+    };
+
+    let vector = vectors()
+        .into_iter()
+        .find(|v| v.bundles == "coinbase paying one PQ output")
+        .unwrap();
+    let tx = TransactionBytes::read(vector.tx.as_slice()).unwrap();
+    let TransactionBodyBytes::V7(body) = tx.body() else {
+        panic!("not a v7 body");
+    };
+    let funding_stream = 1_000;
+    let mut p2sh = vec![0xa9, 0x14];
+    p2sh.extend_from_slice(&[0x33; 20]);
+    p2sh.push(0x87);
+    let effects = body
+        .effect_bundles()
+        .iter()
+        .map(|bundle| match bundle {
+            V7EffectBundleBytes::Transparent(effects) => {
+                let reward = &effects.pq_outputs()[0];
+                V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
+                    effects.inputs().to_vec(),
+                    vec![TransparentOutputBytes::from_parts(
+                        TransparentOutputValueBytes::from_i64(funding_stream),
+                        TransparentScriptBytes::from_bytes(p2sh.clone()),
+                    )],
+                    effects.pq_inputs().to_vec(),
+                    vec![PqOutputBytes::from_parts(
+                        TransparentOutputValueBytes::from_i64(
+                            reward.value().to_i64() - funding_stream,
+                        ),
+                        reward.format(),
+                        reward.scheme(),
+                        reward.commitment().clone(),
+                    )],
+                    effects.lock_time(),
+                ))
+            }
+            other => other.clone(),
+        })
+        .collect();
+    let body = V7TransactionBodyBytes::from_parts(
+        body.value_pool_deltas().to_vec(),
+        effects,
+        body.auth_bundles().to_vec(),
+    )
+    .unwrap();
+    let mut raw = Vec::new();
+    TransactionBytes::from_v7_parts(
+        tx.raw_consensus_branch_id().unwrap(),
+        tx.expiry_height(),
+        body,
+    )
+    .unwrap()
+    .write(&mut raw)
+    .unwrap();
+    raw
+}
+
+#[test]
+fn a_pq_reward_coinbase_with_a_legacy_funding_stream_takes_no_output_rewrite() {
+    let coinbase = a_pq_reward_coinbase_with_a_legacy_funding_stream();
+    // zcash_primitives reads it as a coinbase whose first legacy output is the
+    // funding stream, not the reward.
+    let tx = read(&coinbase);
+    assert!(tx.coinbase_bundle().is_some());
+    let parsed = parse_transaction(&coinbase).unwrap();
+    assert_eq!(parsed.outputs.len(), 1);
+    assert_eq!(parsed.outputs[0].value, 1_000);
+    assert_eq!(parsed.v7.unwrap().pq_output_values.len(), 1);
+
+    let outputs = vec![(1_000, vec![0x76, 0xa9])];
+    for err in [
+        v7_coinbase_legacy_outputs(&coinbase).unwrap_err(),
+        replace_v7_coinbase_outputs(&coinbase, &outputs).unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                err,
+                BuilderError::V7RewardNotLegacy("it has post-quantum outputs")
+            ),
+            "{err}"
+        );
+    }
+}
