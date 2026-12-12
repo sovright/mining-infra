@@ -271,9 +271,23 @@ impl MockZebra {
     }
 }
 
+/// Consensus branch ID the mock zebras report in `getblockchaininfo`
+/// (`consensus.nextblock`, NU6). A v5 coinbase carries it in its header.
+const MOCK_CONSENSUS_BRANCH_ID: u32 = 0xc8e7_1055;
+
+/// A v5 coinbase in the ZIP 225 layout: header with `fOverwintered` set,
+/// `nVersionGroupId`, `nConsensusBranchId`, `nLockTime` and `nExpiryHeight`
+/// before the transparent bundle, then empty Sapling and Orchard bundles.
+/// One null-prevout input and one 50 ZEC output paying `output_script`.
+/// Synthetic: the scriptSig carries no height and the expiry height is 0, so it
+/// is well-formed but not consensus-valid; the mock zebras accept any block.
 fn minimal_v5_coinbase_with_output_script(output_script: &[u8]) -> Vec<u8> {
     let mut tx = Vec::new();
-    tx.extend_from_slice(&5u32.to_le_bytes());
+    tx.extend_from_slice(&0x8000_0005u32.to_le_bytes()); // header: fOverwintered | version 5
+    tx.extend_from_slice(&0x26a7_270au32.to_le_bytes()); // nVersionGroupId (v5)
+    tx.extend_from_slice(&MOCK_CONSENSUS_BRANCH_ID.to_le_bytes()); // nConsensusBranchId
+    tx.extend_from_slice(&0u32.to_le_bytes()); // nLockTime
+    tx.extend_from_slice(&0u32.to_le_bytes()); // nExpiryHeight
     tx.push(0x01); // vin count
     tx.extend_from_slice(&[0u8; 32]); // prevout hash
     tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // prevout index
@@ -284,7 +298,9 @@ fn minimal_v5_coinbase_with_output_script(output_script: &[u8]) -> Vec<u8> {
     tx.extend_from_slice(&50_0000_0000u64.to_le_bytes()); // value
     zcash_pool_common::write_compact_size(output_script.len() as u64, &mut tx);
     tx.extend_from_slice(output_script);
-    tx.extend_from_slice(&0u32.to_le_bytes()); // lock_time
+    tx.push(0x00); // nSpendsSapling
+    tx.push(0x00); // nOutputsSapling
+    tx.push(0x00); // nActionsOrchard
     tx
 }
 
