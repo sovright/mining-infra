@@ -495,7 +495,7 @@ fn a_pq_reward_coinbase_with_a_legacy_funding_stream() -> Vec<u8> {
                         ),
                         reward.format(),
                         reward.scheme(),
-                        reward.commitment().clone(),
+                        *reward.commitment(),
                     )],
                     effects.lock_time(),
                 ))
