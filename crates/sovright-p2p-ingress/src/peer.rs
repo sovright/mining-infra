@@ -924,10 +924,15 @@ mod tests {
         );
     }
 
+    // Zakura testnet nodes disconnect peers below 170200 (ZIP 204, NU8) from
+    // Testnet height 4,726,000.
     #[test]
     fn testnet_advertises_its_own_version_with_unchanged_services() {
         let payload = version_payload("127.0.0.1:18233".parse().unwrap(), Network::Testnet, false);
-        assert_eq!(i32::from_le_bytes(payload[..4].try_into().unwrap()), 170180);
+        assert_eq!(
+            i32::from_le_bytes(payload[..4].try_into().unwrap()),
+            170_200
+        );
         assert_eq!(u64::from_le_bytes(payload[4..12].try_into().unwrap()), 0);
     }
 

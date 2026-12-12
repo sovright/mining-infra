@@ -272,6 +272,30 @@ do not extend response deadlines. Block announcement scoring remains independent
 of request capacity. Transaction cache identities continue to come from received
 payloads rather than request order.
 
+### NU8 readiness
+
+NU8 (Zakura 1.9.2 and later) uses consensus branch ID `0x42e13092` and adds
+ZIP 248 v7 transactions (version group ID `0x8787A320`). It activates on
+Testnet at height 4,726,000; Mainnet has no height yet. The parser is pinned to
+`zcash_primitives =0.32.0-pre.1`, `zcash_protocol =0.12.0-pre.1` and
+`zcash_encoding =0.6.0-pre.0`, the first upstream releases that read v7 and
+schedule NU8. Their v7 txids and authorizing data commitments match Zakura's
+known-answer vectors, including post-quantum transparent inputs and outputs and
+a v7 coinbase (`crates/sovright-relay/tests/fixtures/zakura_v7_vectors.json`).
+
+- **Wtxids:** v7 transactions get a relay wtxid (txid || auth digest), so they
+  enter the cache and compact-block path like v5 and v6.
+- **Fees:** v7 transactions carry no `fee_fields`. Their fee depends on value
+  pool deltas, post-quantum outputs and ZIP 233 burns, which this parser does
+  not yet total.
+- **Coinbase tag:** a v7 coinbase has no coinbase input. The tag is its
+  `coinbaseData`, read whole. A miner paid only to a post-quantum receiver has
+  no legacy transparent script, so `miner_script` names the largest legacy
+  output, if any.
+- **Protocol version:** testnet advertises `170200`, which Zakura requires from
+  NU8 activation (ZIP 204). Mainnet stays `170190` until NU8 has a mainnet
+  height, when it moves to `170210`.
+
 ### NU7 candidate compatibility
 
 The mainnet ingress advertises protocol `170190` (ZIP 259). The transaction
@@ -302,7 +326,7 @@ dependency build on testnet or an isolated network.
 
 Set `SOVRIGHT_P2P_NETWORK=mainnet` (the default) or `testnet`. This selects
 network magic, the default peer port (8233/18233), and advertised protocol
-version (170190/170180). Unknown values fail startup. No arbitrary protocol
+version (170190/170200). Unknown values fail startup. No arbitrary protocol
 version override is supported.
 
 Testnet is currently **observation-only**. It has no implicit DNS seeds; provide

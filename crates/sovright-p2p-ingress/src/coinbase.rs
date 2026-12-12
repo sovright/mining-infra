@@ -104,7 +104,7 @@ fn miner_script(coinbase: &Transaction) -> Option<String> {
     // The miner payout is the largest-value transparent output. Smaller outputs
     // are protocol funding streams.
     let bundle = coinbase.transparent_bundle()?;
-    let miner_out = bundle.vout.iter().max_by_key(|out| out.value())?;
+    let miner_out = bundle.vout().iter().max_by_key(|out| out.value())?;
     Some(hex::encode(&miner_out.script_pubkey().0.0))
 }
 
@@ -129,8 +129,14 @@ pub(crate) const MAX_COINBASE_TEXT: usize = 64;
 /// Returns `None` on any failure and on a script with no printable bytes. Never
 /// panics: this is best-effort telemetry on the block-relay hot path.
 fn miner_tag(coinbase: &Transaction) -> Option<String> {
+    // A v7 (NU8) coinbase has no coinbase input. Its miner-chosen bytes are the
+    // coinbase bundle's `coinbaseData`, and the height is a field of its own,
+    // so there is no height push to skip.
+    if let Some(bundle) = coinbase.coinbase_bundle() {
+        return printable_tag(bundle.coinbase_data());
+    }
     let bundle = coinbase.transparent_bundle()?;
-    let input = bundle.vin.first()?;
+    let input = bundle.vin().first()?;
     // NB: the `script_sig` FIELD is #[deprecated] in zcash_transparent 0.9.0
     // (bundle.rs:229); the accessor is not. Task 9 runs clippy with -D warnings,
     // so the field form fails the build. The accessor returns `&Script`, whose
@@ -153,7 +159,12 @@ fn miner_tag(coinbase: &Transaction) -> Option<String> {
         }
         _ => &script[..],
     };
+    printable_tag(tag_bytes)
+}
 
+/// The printable ASCII of `tag_bytes`, capped at [`MAX_COINBASE_TEXT`], or `None`
+/// if none of it is printable.
+fn printable_tag(tag_bytes: &[u8]) -> Option<String> {
     // Printable ASCII only. Filtering to ASCII also guarantees the result is
     // valid UTF-8 no matter where the byte cap lands.
     let text: String = tag_bytes
@@ -480,5 +491,47 @@ pub(crate) mod tests {
         let mut block = vec![0u8; ZCASH_FULL_HEADER_SIZE];
         encode_compact_size(0, &mut block);
         assert_eq!(coinbase_miner_script(&block), None);
+    }
+
+    /// A v7 (NU8) coinbase has no coinbase input. Its tag is the coinbase
+    /// bundle's `coinbaseData`, read whole (there is no height push to skip),
+    /// and its miner script is still the largest legacy transparent output.
+    #[test]
+    fn reads_the_tag_and_script_of_a_v7_coinbase() {
+        let vectors = crate::wtxid::v6_equivalence::zakura_v7_vectors();
+        let mut coinbases = 0;
+        for vector in vectors {
+            let bytes = hex::decode(vector["tx"].as_str().unwrap()).unwrap();
+            let tx = Transaction::read(&mut Cursor::new(bytes.as_slice()), TX_READER_BRANCH_HINT)
+                .unwrap();
+            let Some(bundle) = tx.coinbase_bundle() else {
+                continue;
+            };
+            coinbases += 1;
+            let mut block = vec![0u8; ZCASH_FULL_HEADER_SIZE];
+            encode_compact_size(1, &mut block);
+            block.extend_from_slice(&bytes);
+            let telemetry = coinbase_telemetry(&block);
+            assert_eq!(telemetry.miner_tag, printable_tag(bundle.coinbase_data()));
+            let largest = tx.transparent_bundle().and_then(|b| {
+                b.vout()
+                    .iter()
+                    .max_by_key(|out| out.value())
+                    .map(|out| hex::encode(&out.script_pubkey().0.0))
+            });
+            assert_eq!(telemetry.miner_script, largest);
+        }
+        assert!(coinbases >= 2, "the vectors hold v7 coinbases");
+    }
+
+    #[test]
+    fn a_v7_style_tag_is_read_whole() {
+        assert_eq!(
+            printable_tag(b"\x01/Sovright/").as_deref(),
+            Some("/Sovright/")
+        );
+        assert_eq!(printable_tag(&[0x00, 0x01, 0xff]), None);
+        let long = vec![b'a'; MAX_COINBASE_TEXT * 2];
+        assert_eq!(printable_tag(&long).unwrap().len(), MAX_COINBASE_TEXT);
     }
 }

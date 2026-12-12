@@ -11,8 +11,9 @@
 //! skeleton short_id computed here therefore matches what receivers resolve
 //! against their own mempools.
 //!
-//! Both v5 (ZIP-244) and v6 (ZIP-229) transactions have an auth digest and can be
-//! short_id'd from bytes; pre-v5 transactions return `None` (left prefilled),
+//! v5 (ZIP-244), v6 (ZIP-229) and v7 (ZIP-248, NU8) transactions have an auth
+//! digest and can be short_id'd from bytes; pre-v5 transactions return `None`
+//! (left prefilled),
 //! matching the sidecar mempool's `prepare_insert`, which also skips pre-v5.
 //!
 //! BYTE ORDER (load-bearing): `zcash_primitives` stores both the txid and the
@@ -36,7 +37,7 @@ use zcash_protocol::consensus::BranchId;
 /// Branch id handed to the transaction reader, re-exported from its single
 /// definition in `sovright_relay` so this crate's call sites import it locally.
 ///
-/// For v5 (ZIP-244) and v6 (ZIP-229) transactions,
+/// For v5 (ZIP-244), v6 (ZIP-229) and v7 (ZIP-248) transactions,
 /// `zcash_primitives::transaction::Transaction::read` reads the consensus branch
 /// id out of the transaction bytes themselves and computes both the txid and the
 /// auth digest from that embedded value. The `branch_id` argument is therefore
@@ -49,7 +50,7 @@ use zcash_protocol::consensus::BranchId;
 /// BIP34 coinbase height would be pure ceremony with a maintenance burden.
 pub use sovright_relay::TX_READER_BRANCH_HINT;
 
-/// Parse `tx_bytes` and, for a v5/v6 transaction, return its relay
+/// Parse `tx_bytes` and, for a v5/v6/v7 transaction, return its relay
 /// `WtxId` = wire-order `txid (32) || auth_digest (32)`, identical to what the
 /// sidecar builds from Zebra's display-order `txid`/`authdigest`.
 ///
@@ -62,11 +63,17 @@ pub fn wtxid_from_tx_bytes(tx_bytes: &[u8], branch_id: BranchId) -> Option<WtxId
     let tx = read_supported_tx(tx_bytes, branch_id)?;
     // Both values are internal (wire) byte order; store them as-is (no reversal).
     let txid_wire: [u8; 32] = *tx.txid().as_ref();
-    let auth_wire: [u8; 32] = tx.auth_commitment().as_bytes().try_into().ok()?;
+    let auth_wire = auth_digest_wire(&tx)?;
     Some(WtxId::new(
         TxId::from_bytes(txid_wire),
         AuthDigest::from_bytes(auth_wire),
     ))
+}
+
+/// The authorizing data commitment in wire order. `None` only if the reader kept
+/// a v7 bundle it cannot digest, which `Transaction::read` refuses to return.
+fn auth_digest_wire(tx: &Transaction) -> Option<[u8; 32]> {
+    tx.auth_commitment(&()).ok()?.as_bytes().try_into().ok()
 }
 
 fn read_supported_tx(tx_bytes: &[u8], branch_id: BranchId) -> Option<Transaction> {
@@ -78,14 +85,14 @@ fn read_supported_tx(tx_bytes: &[u8], branch_id: BranchId) -> Option<Transaction
     if cursor.position() as usize != tx_bytes.len() {
         return None;
     }
-    // v5 (ZIP-244) and v6 (ZIP-229, NU6.3/Ironwood) both carry an auth digest;
-    // pre-v5 has none, so the sidecar cannot resolve those either -- leave them
+    // v5 (ZIP-244), v6 (ZIP-229, NU6.3/Ironwood) and v7 (ZIP-248, NU8) carry an
+    // auth digest; pre-v5 has none, so the sidecar cannot resolve those either -- leave them
     // prefilled. This guard listed only V5 through the Ironwood activation, which
     // silently dropped EVERY post-upgrade transaction from the wtxid path: the tx
     // cache could not index them and compact-block short IDs could not resolve
     // them, quietly degrading reconstruction to raw fallback. Extend this the
     // moment a new transaction version carrying an auth digest activates.
-    if !matches!(tx.version(), TxVersion::V5 | TxVersion::V6) {
+    if !sovright_relay::has_digest_txid(tx.version()) {
         return None;
     }
     Some(tx)
@@ -155,25 +162,31 @@ fn compact_size_len(n: usize) -> usize {
 /// value (8) + CompactSize + scriptPubKey. Matches librustzcash
 /// `fees::zip317::FeeRule` and the deployment repo's Python `logical_actions`.
 ///
-/// Only v5/v6 transactions reach this today (`read_supported_tx`), so the
-/// Sprout term is always 0 in practice; it is implemented for completeness.
+/// Only v5/v6 transactions get fee fields. A v7 (NU8) transaction states its fee
+/// in its value pool deltas and can move value into post-quantum transparent
+/// outputs and out of circulation (ZIP 233), which this formula does not see,
+/// so it gets `None` rather than a fee a consumer would get wrong. The Sprout
+/// term is always 0 in practice; it is implemented for completeness.
 pub fn fee_fields(tx: &Transaction) -> Option<FeeFields> {
+    if !matches!(tx.version(), TxVersion::V5 | TxVersion::V6) {
+        return None;
+    }
     let (mut in_size, mut out_size, mut transparent_out) = (0usize, 0usize, 0u64);
     let mut transparent_inputs = Vec::new();
     let mut transparent_input_count = 0;
     if let Some(bundle) = tx.transparent_bundle() {
-        transparent_input_count = bundle.vin.len();
-        for input in &bundle.vin {
+        transparent_input_count = bundle.vin().len();
+        for input in bundle.vin() {
             let script = input.script_sig().0.0.len();
             in_size = in_size.checked_add(36 + compact_size_len(script) + script + 4)?;
         }
         transparent_inputs = bundle
-            .vin
+            .vin()
             .iter()
             .take(MAX_FEE_FIELD_INPUTS)
             .map(|input| (*input.prevout().hash(), input.prevout().n()))
             .collect();
-        for output in &bundle.vout {
+        for output in bundle.vout() {
             let script = output.script_pubkey().0.0.len();
             out_size = out_size.checked_add(8 + compact_size_len(script) + script)?;
             transparent_out = transparent_out.checked_add(u64::from(output.value()))?;
@@ -218,29 +231,32 @@ pub fn fee_fields(tx: &Transaction) -> Option<FeeFields> {
 }
 
 /// One parse of a received transaction: its relay `WtxId` plus display-order
-/// metadata for the observation stream. v5/v6 embed their own branch, so the
+/// metadata for the observation stream. v5/v6/v7 embed their own branch, so the
 /// reader hint never affects the result. Returns `None` exactly when
 /// `wtxid_from_tx_bytes` does.
 ///
-/// `action_count` is structural: transparent inputs/outputs, Sapling
-/// spends/outputs, Orchard actions and Ironwood actions; not ZIP-317 actions.
+/// `action_count` is structural: transparent inputs/outputs (legacy and, from
+/// NU8, post-quantum), Sapling spends/outputs, Orchard actions and Ironwood
+/// actions; not ZIP-317 actions.
 /// ZIP-317 logical actions and the other fee inputs are in `fee_fields`.
 pub fn parse_tx_bytes(tx_bytes: &[u8]) -> Option<(WtxId, TxMetadata)> {
     let tx = read_supported_tx(tx_bytes, TX_READER_BRANCH_HINT)?;
     let txid_wire: [u8; 32] = *tx.txid().as_ref();
-    let auth_wire: [u8; 32] = tx.auth_commitment().as_bytes().try_into().ok()?;
-    let action_count = tx
-        .transparent_bundle()
-        .map_or(0, |b| b.vin.len() + b.vout.len())
-        + tx.sapling_bundle().map_or(0, |b| {
-            b.shielded_spends().len() + b.shielded_outputs().len()
-        })
-        + tx.orchard_bundle().map_or(0, |b| b.actions().len())
+    let auth_wire = auth_digest_wire(&tx)?;
+    let action_count = tx.transparent_bundle().map_or(0, |b| {
+        b.vin().len() + b.vout().len() + b.pq_inputs().len() + b.pq_outputs().len()
+    }) + tx.sapling_bundle().map_or(0, |b| {
+        b.shielded_spends().len() + b.shielded_outputs().len()
+    }) + tx.orchard_bundle().map_or(0, |b| b.actions().len())
         + tx.ironwood_bundle().map_or(0, |b| b.actions().len());
     let metadata = TxMetadata {
         txid: crate::hash::inventory_hash_to_display(&txid_wire),
         auth_digest: crate::hash::inventory_hash_to_display(&auth_wire),
-        version: if tx.version() == TxVersion::V5 { 5 } else { 6 },
+        version: match tx.version() {
+            TxVersion::V5 => 5,
+            TxVersion::V6 => 6,
+            _ => 7,
+        },
         expiry_height: u32::from(tx.expiry_height()),
         action_count,
         fee_fields: fee_fields(&tx),
@@ -534,6 +550,42 @@ pub(crate) mod v6_equivalence {
                 Some(from_zebra),
                 "v6 wtxid must not depend on the hint ({hint:?})"
             );
+        }
+    }
+
+    /// Zakura's NU8 (ZIP 248) known-answer vectors, shared with sovright-relay.
+    pub(crate) fn zakura_v7_vectors() -> Vec<serde_json::Value> {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sovright-relay/tests/fixtures/zakura_v7_vectors.json"
+        ))
+        .unwrap();
+        fixture["vectors"].as_array().unwrap().clone()
+    }
+
+    /// A v7 transaction gets a relay wtxid from its bytes, under every hint, so
+    /// NU8 blocks can be short_id'd and the tx cache can index v7 traffic.
+    /// v7 metadata names version 7 and carries no fee fields.
+    #[test]
+    fn v7_wtxids_match_zakura_vectors() {
+        for vector in zakura_v7_vectors() {
+            let name = vector["bundles"].as_str().unwrap();
+            let bytes = hex::decode(vector["tx"].as_str().unwrap()).unwrap();
+            let txid = hex::decode(vector["txid"].as_str().unwrap()).unwrap();
+            let auth = hex::decode(vector["auth_digest"].as_str().unwrap()).unwrap();
+            let mut expected = txid.clone();
+            expected.extend_from_slice(&auth);
+            for hint in [BranchId::Nu7, BranchId::Nu8] {
+                let wtxid = wtxid_from_tx_bytes(&bytes, hint)
+                    .unwrap_or_else(|| panic!("{name}: v7 must get a wtxid under {hint:?}"));
+                assert_eq!(wtxid.to_bytes().to_vec(), expected, "{name} ({hint:?})");
+            }
+            let (wtxid, metadata) = parse_tx_bytes(&bytes).expect(name);
+            assert_eq!(wtxid.to_bytes().to_vec(), expected, "{name}");
+            assert_eq!(metadata.version, 7, "{name}");
+            assert!(metadata.fee_fields.is_none(), "{name}: no v7 fee fields");
+            let mut display = txid;
+            display.reverse();
+            assert_eq!(metadata.txid, hex::encode(display), "{name}: display txid");
         }
     }
 }
