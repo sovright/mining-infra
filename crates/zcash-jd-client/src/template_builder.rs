@@ -66,9 +66,34 @@ impl TemplateBuilder {
             return Ok(template.coinbase.clone());
         }
 
-        let (prefix, mut vout_count, mut outputs, suffix) =
-            parse_coinbase_outputs(&template.coinbase)?;
+        let version = parse_transaction(&template.coinbase)
+            .map_err(|e| JdClientError::Protocol(format!("invalid coinbase transaction: {}", e)))?
+            .version;
+        if version == 7 {
+            return self.build_v7_coinbase(&template.coinbase);
+        }
 
+        let (prefix, _, outputs, suffix) = parse_coinbase_outputs(&template.coinbase)?;
+        let outputs = self.pay_pool(outputs)?;
+
+        let mut rebuilt =
+            Vec::with_capacity(template.coinbase.len() + self.pool_coinbase_output.len());
+        rebuilt.extend_from_slice(&prefix);
+        write_compact_size(outputs.len() as u64, &mut rebuilt);
+        for output in outputs {
+            rebuilt.extend_from_slice(&output.value.to_le_bytes());
+            write_compact_size(output.script.len() as u64, &mut rebuilt);
+            rebuilt.extend_from_slice(&output.script);
+        }
+        rebuilt.extend_from_slice(&suffix);
+
+        Ok(rebuilt)
+    }
+
+    /// Put the pool's script on the first output and, with a miner payout
+    /// address, move one zatoshi of it to the miner's script. The total value
+    /// stays the same.
+    fn pay_pool(&self, mut outputs: Vec<TxOut>) -> Result<Vec<TxOut>> {
         if outputs.is_empty() {
             return Err(JdClientError::Protocol(
                 "Template coinbase has no outputs".to_string(),
@@ -90,22 +115,34 @@ impl TemplateBuilder {
                     value: 1,
                     script: miner_script,
                 });
-                vout_count += 1;
             }
         }
+        Ok(outputs)
+    }
 
-        let mut rebuilt =
-            Vec::with_capacity(template.coinbase.len() + self.pool_coinbase_output.len());
-        rebuilt.extend_from_slice(&prefix);
-        write_compact_size(vout_count, &mut rebuilt);
-        for output in outputs {
-            rebuilt.extend_from_slice(&output.value.to_le_bytes());
-            write_compact_size(output.script.len() as u64, &mut rebuilt);
-            rebuilt.extend_from_slice(&output.script);
-        }
-        rebuilt.extend_from_slice(&suffix);
-
-        Ok(rebuilt)
+    /// The pool output in a v7 (NU8) coinbase. Its outputs sit in a
+    /// length-prefixed transparent bundle, so they are rewritten through
+    /// `zcash_coinbase` rather than spliced, and only when the miner reward can
+    /// only be in a legacy output; see
+    /// [`zcash_coinbase::builder::replace_v7_coinbase_outputs`].
+    fn build_v7_coinbase(&self, coinbase: &[u8]) -> Result<Vec<u8>> {
+        let refused = |e: zcash_coinbase::builder::BuilderError| {
+            JdClientError::Protocol(format!(
+                "cannot put the pool output in this v7 coinbase: {}",
+                e
+            ))
+        };
+        let outputs = zcash_coinbase::builder::v7_coinbase_legacy_outputs(coinbase)
+            .map_err(refused)?
+            .into_iter()
+            .map(|(value, script)| TxOut { value, script })
+            .collect();
+        let outputs = self
+            .pay_pool(outputs)?
+            .into_iter()
+            .map(|out| (out.value, out.script))
+            .collect::<Vec<_>>();
+        zcash_coinbase::builder::replace_v7_coinbase_outputs(coinbase, &outputs).map_err(refused)
     }
 
     /// Calculate merkle root for a modified coinbase
@@ -249,9 +286,9 @@ fn parse_coinbase_outputs(tx: &[u8]) -> Result<CoinbaseOutputs> {
     let parsed = parse_transaction(tx)
         .map_err(|e| JdClientError::Protocol(format!("invalid coinbase transaction: {}", e)))?;
     // A v7 (NU8) coinbase keeps its outputs in a length-prefixed transparent
-    // bundle and can pay the miner through a post-quantum output, so the v4-v6
-    // splice below does not apply. Which output a v7 rewrite should replace is not
-    // decided, so it is refused rather than guessed.
+    // bundle, so the v4-v6 splice below does not apply to it.
+    // `TemplateBuilder::build_coinbase` takes v7 through `build_v7_coinbase`
+    // instead; this refusal keeps the splice from ever touching one.
     let (start, end) = parsed.outputs_span.ok_or_else(|| {
         JdClientError::Protocol(format!(
             "rewriting the outputs of a v{} coinbase is not supported",
@@ -431,7 +468,16 @@ mod tests {
 
     /// A template whose coinbase is the Zakura v7 (NU8) vector "coinbase paying
     /// one PQ output", kept in `sovright-relay`.
+    const LEGACY_REWARD_V7_COINBASE: &str =
+        "deltas: transparent, coinbase; effects: transparent, coinbase; auth: none";
+    const PQ_REWARD_V7_COINBASE: &str = "coinbase paying one PQ output";
+
     fn v7_template() -> BlockTemplate {
+        v7_template_of(PQ_REWARD_V7_COINBASE)
+    }
+
+    /// A template whose coinbase is the Zakura v7 vector `bundles` names.
+    fn v7_template_of(bundles: &str) -> BlockTemplate {
         let listed: serde_json::Value = serde_json::from_str(include_str!(
             "../../sovright-relay/tests/fixtures/zakura_v7_vectors.json"
         ))
@@ -440,7 +486,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|v| v["bundles"] == "coinbase paying one PQ output")
+            .find(|v| v["bundles"] == bundles)
             .map(|v| hex::decode(v["tx"].as_str().unwrap()).unwrap())
             .unwrap();
         let mut template = nu7_template();
@@ -453,15 +499,135 @@ mod tests {
     }
 
     #[test]
-    fn a_v7_coinbase_output_rewrite_is_refused_rather_than_guessed() {
+    fn a_v7_coinbase_paying_its_miner_through_a_post_quantum_output_is_refused() {
         let template = v7_template();
         let builder = TemplateBuilder::new(POOL_SCRIPT.to_vec(), 256, None);
         let err = builder.build_coinbase(&template).unwrap_err();
         assert!(
-            err.to_string()
-                .contains("rewriting the outputs of a v7 coinbase is not supported"),
+            err.to_string().contains(
+                "cannot put the pool output in this v7 coinbase: the miner reward of this v7 \
+                 coinbase is not in a legacy transparent output (it has post-quantum outputs)"
+            ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_v7_coinbase_with_a_shielded_bundle_is_refused_though_it_has_legacy_outputs() {
+        let template = v7_template_of(
+            "deltas: transparent, coinbase, Ironwood, fee; effects: transparent, coinbase, Ironwood; auth: Ironwood",
+        );
+        assert!(
+            !parse_transaction(&template.coinbase)
+                .unwrap()
+                .outputs
+                .is_empty()
+        );
+        let builder = TemplateBuilder::new(POOL_SCRIPT.to_vec(), 256, None);
+        let err = builder.build_coinbase(&template).unwrap_err();
+        assert!(
+            err.to_string().contains("(it has an Ironwood bundle)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_v7_coinbase_paying_its_miner_in_a_legacy_output_pays_the_pool_there() {
+        let template = v7_template_of(LEGACY_REWARD_V7_COINBASE);
+        let before = parse_transaction(&template.coinbase).unwrap();
+        let builder = TemplateBuilder::new(POOL_SCRIPT.to_vec(), 256, None);
+        let coinbase = builder.build_coinbase(&template).unwrap();
+
+        let after = parse_transaction(&coinbase).unwrap();
+        assert_eq!(after.outputs.len(), before.outputs.len());
+        assert_eq!(after.outputs[0].script_pubkey, POOL_SCRIPT);
+        assert_eq!(after.outputs[0].value, before.outputs[0].value);
+        for (a, b) in after.outputs.iter().zip(&before.outputs).skip(1) {
+            assert_eq!((a.value, &a.script_pubkey), (b.value, &b.script_pubkey));
+        }
+        let (a, b) = (after.v7.unwrap(), before.v7.unwrap());
+        let (a, b) = (a.coinbase.unwrap(), b.coinbase.unwrap());
+        assert_eq!(
+            (a.block_height, a.coinbase_data),
+            (b.block_height, b.coinbase_data)
+        );
+
+        // What the JD server checks of a Coinbase-Only declaration.
+        zcash_jd_server::validation::TemplateValidator::new(
+            zcash_jd_server::validation::ValidationLevel::Minimal,
+            POOL_SCRIPT.to_vec(),
+            before.outputs[0].value,
+        )
+        .validate_coinbase(&coinbase)
+        .unwrap();
+        // What the client puts in the header: the Merkle root from the new
+        // txid, the block commitments from the new auth digest.
+        assert_eq!(
+            builder.calculate_merkle_root(&template, &coinbase).unwrap(),
+            digest::txid(&coinbase).unwrap()
+        );
+        assert_ne!(
+            builder.calculate_merkle_root(&template, &coinbase).unwrap(),
+            digest::txid(&template.coinbase).unwrap()
+        );
+        assert_eq!(
+            builder.block_commitments(&template, &coinbase).unwrap(),
+            calculate_block_commitments_hash(
+                &template.chain_history_root,
+                &Hash256(zcash_coinbase::auth_digest::compute_auth_data_root(&[
+                    digest::auth_digest(&coinbase).unwrap()
+                ])),
+            )
+            .0
+        );
+    }
+
+    #[test]
+    fn a_miner_payout_in_a_v7_coinbase_takes_one_zatoshi_from_the_pool_output() {
+        let template = v7_template_of(LEGACY_REWARD_V7_COINBASE);
+        let before = parse_transaction(&template.coinbase).unwrap();
+        let miner_script = vec![0x51, 0x52];
+        let builder = TemplateBuilder::new(
+            POOL_SCRIPT.to_vec(),
+            256,
+            Some(format!("hex:{}", hex::encode(&miner_script))),
+        );
+        let coinbase = builder.build_coinbase(&template).unwrap();
+
+        let after = parse_transaction(&coinbase).unwrap();
+        assert_eq!(after.outputs.len(), before.outputs.len() + 1);
+        assert_eq!(after.outputs[0].value, before.outputs[0].value - 1);
+        let last = after.outputs.last().unwrap();
+        assert_eq!((last.value, &last.script_pubkey), (1, &miner_script));
+        let total = |outputs: &[zcash_coinbase::tx_parse::TxOut]| -> u64 {
+            outputs.iter().map(|o| o.value).sum()
+        };
+        assert_eq!(total(&after.outputs), total(&before.outputs));
+    }
+
+    #[test]
+    fn zero_value_commitment_outputs_of_a_v7_coinbase_keep_their_bytes_and_place() {
+        // A BPv1 commitment output as Zakura's getblocktemplate adds it: zero
+        // value, `OP_RETURN PUSH_35 "BP" 01 || C`. The vector has none, so one is
+        // added here with the same rewrite, which keeps the total.
+        let mut template = v7_template_of(LEGACY_REWARD_V7_COINBASE);
+        let mut bp = vec![0x6a, 0x23, b'B', b'P', 0x01];
+        bp.extend_from_slice(&[0xc0; 32]);
+        let mut outputs =
+            zcash_coinbase::builder::v7_coinbase_legacy_outputs(&template.coinbase).unwrap();
+        outputs.push((0, bp.clone()));
+        template.coinbase =
+            zcash_coinbase::builder::replace_v7_coinbase_outputs(&template.coinbase, &outputs)
+                .unwrap();
+        let before = parse_transaction(&template.coinbase).unwrap();
+
+        let builder = TemplateBuilder::new(POOL_SCRIPT.to_vec(), 256, None);
+        let coinbase = builder.build_coinbase(&template).unwrap();
+        let after = parse_transaction(&coinbase).unwrap();
+        assert_eq!(after.outputs[0].script_pubkey, POOL_SCRIPT);
+        let place = before.outputs.len() - 1;
+        assert_eq!(after.outputs[place].script_pubkey, bp);
+        assert_eq!(after.outputs[place].value, 0);
     }
 
     #[test]

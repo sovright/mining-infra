@@ -1,7 +1,10 @@
 //! v7 (ZIP 248, NU8) coinbase parsing and tag injection, checked against the
 //! Zakura v7 vectors that `sovright-relay` keeps and against `zcash_primitives`.
 
-use crate::builder::{BuilderError, MAX_COINBASE_DATA_LEN, build_coinbase};
+use crate::builder::{
+    BuilderError, MAX_COINBASE_DATA_LEN, build_coinbase, replace_v7_coinbase_outputs,
+    v7_coinbase_legacy_outputs,
+};
 use crate::digest;
 use crate::tx_parse::{ParseError, parse_transaction};
 use zcash_primitives::transaction::Transaction;
@@ -299,4 +302,155 @@ fn the_payout_validator_does_not_count_post_quantum_outputs() {
         .validate_payout_outputs(&vector.tx)
         .unwrap_err();
     assert!(matches!(err, CoinbaseError::MissingPoolPayout(_)), "{err}");
+}
+
+/// The Zakura vector of a coinbase whose only effects are transparent outputs
+/// and the coinbase bundle, so its miner reward is in a legacy output.
+fn the_legacy_reward_coinbase() -> Vector {
+    vectors()
+        .into_iter()
+        .find(|v| {
+            v.bundles == "deltas: transparent, coinbase; effects: transparent, coinbase; auth: none"
+        })
+        .unwrap()
+}
+
+/// Everything in a v7 transaction except its legacy transparent outputs, as the
+/// `zcash_primitives` byte layer reads it.
+fn everything_but_legacy_outputs(raw: &[u8]) -> Vec<String> {
+    let tx = TransactionBytes::read(raw).unwrap();
+    let mut parts = vec![
+        format!("{:?}", tx.raw_consensus_branch_id()),
+        format!("{:?}", tx.expiry_height()),
+    ];
+    let TransactionBodyBytes::V7(body) = tx.body() else {
+        panic!("not a v7 body");
+    };
+    parts.push(format!("{:?}", body.value_pool_deltas()));
+    parts.push(format!("{:?}", body.auth_bundles()));
+    for bundle in body.effect_bundles() {
+        parts.push(match bundle {
+            V7EffectBundleBytes::Transparent(effects) => format!(
+                "{:?} {:?} {:?} {}",
+                effects.inputs(),
+                effects.pq_inputs(),
+                effects.pq_outputs(),
+                effects.lock_time()
+            ),
+            other => format!("{other:?}"),
+        });
+    }
+    parts
+}
+
+#[test]
+fn the_legacy_outputs_a_v7_coinbase_has_are_written_back_byte_for_byte() {
+    let vector = the_legacy_reward_coinbase();
+    let outputs = v7_coinbase_legacy_outputs(&vector.tx).unwrap();
+    assert!(!outputs.is_empty());
+    let parsed = parse_transaction(&vector.tx).unwrap();
+    assert_eq!(
+        outputs,
+        parsed
+            .outputs
+            .iter()
+            .map(|o| (o.value, o.script_pubkey.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        replace_v7_coinbase_outputs(&vector.tx, &outputs).unwrap(),
+        vector.tx
+    );
+}
+
+#[test]
+fn a_v7_output_rewrite_changes_the_outputs_and_the_txid_and_nothing_else() {
+    let vector = the_legacy_reward_coinbase();
+    let mut outputs = v7_coinbase_legacy_outputs(&vector.tx).unwrap();
+    let pool_script = vec![0x76, 0xa9, 0x14, 0x5a, 0x5a, 0x5a, 0x5a, 0x88, 0xac];
+    outputs[0].1 = pool_script.clone();
+
+    let rewritten = replace_v7_coinbase_outputs(&vector.tx, &outputs).unwrap();
+    assert_eq!(v7_coinbase_legacy_outputs(&rewritten).unwrap(), outputs);
+    assert_eq!(
+        everything_but_legacy_outputs(&rewritten),
+        everything_but_legacy_outputs(&vector.tx)
+    );
+
+    // zcash_primitives still reads it, as the coinbase it was.
+    let tx = read(&rewritten);
+    assert_eq!(
+        tx.transparent_bundle().unwrap().vout()[0]
+            .script_pubkey()
+            .0
+            .0,
+        pool_script
+    );
+    assert!(tx.coinbase_bundle().is_some());
+    // The txid commits to the outputs; this coinbase has no authorizing data
+    // that does, so its auth digest stays.
+    assert_ne!(digest::txid(&rewritten).unwrap(), vector.txid);
+    assert_eq!(digest::txid(&rewritten).unwrap(), *tx.txid().as_ref());
+    assert_eq!(digest::auth_digest(&rewritten).unwrap(), vector.auth_digest);
+}
+
+#[test]
+fn a_v7_output_rewrite_that_changes_the_total_is_refused() {
+    let vector = the_legacy_reward_coinbase();
+    let mut outputs = v7_coinbase_legacy_outputs(&vector.tx).unwrap();
+    outputs[0].0 += 1;
+    let err = replace_v7_coinbase_outputs(&vector.tx, &outputs).unwrap_err();
+    assert!(
+        matches!(err, BuilderError::V7OutputValueChanged { .. }),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_v7_coinbase_paying_through_a_post_quantum_output_takes_no_output_rewrite() {
+    let vector = vectors()
+        .into_iter()
+        .find(|v| v.bundles == "coinbase paying one PQ output")
+        .unwrap();
+    for err in [
+        v7_coinbase_legacy_outputs(&vector.tx).unwrap_err(),
+        replace_v7_coinbase_outputs(&vector.tx, &[]).unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                err,
+                BuilderError::V7RewardNotLegacy("it has post-quantum outputs")
+            ),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn a_v7_coinbase_with_a_shielded_bundle_takes_no_output_rewrite() {
+    let vector = vectors()
+        .into_iter()
+        .find(|v| {
+            v.bundles
+                .starts_with("deltas: transparent, coinbase, Ironwood")
+        })
+        .unwrap();
+    // It has legacy outputs, but the reward may be in the Ironwood bundle.
+    assert!(!parse_transaction(&vector.tx).unwrap().outputs.is_empty());
+    let err = v7_coinbase_legacy_outputs(&vector.tx).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BuilderError::V7RewardNotLegacy("it has an Ironwood bundle")
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_v7_transaction_without_a_coinbase_bundle_takes_no_output_rewrite() {
+    for vector in vectors().iter().filter(|v| !is_coinbase(v)) {
+        let err = v7_coinbase_legacy_outputs(&vector.tx).unwrap_err();
+        assert!(matches!(err, BuilderError::NotV7Coinbase), "{err}");
+    }
 }

@@ -38,6 +38,15 @@ pub enum BuilderError {
     CoinbaseDataTooLarge(usize),
     #[error("v7 coinbase could not be rewritten: {0}")]
     V7Rewrite(String),
+    #[error(
+        "the miner reward of this v7 coinbase is not in a legacy transparent output ({0}), \
+         and which output a pool should take there is not decided"
+    )]
+    V7RewardNotLegacy(&'static str),
+    #[error(
+        "a v7 output rewrite must keep the legacy output total: {before} zatoshis before, {after} after"
+    )]
+    V7OutputValueChanged { before: i128, after: i128 },
 }
 
 /// The largest `coinbaseData` ZIP 248 allows.
@@ -171,6 +180,189 @@ fn replace_v7_coinbase_data(raw: &[u8], data: &[u8]) -> Result<Vec<u8>, BuilderE
 
     let mut out = Vec::with_capacity(raw.len() + data.len());
     TransactionBytes::from_v7_parts(branch, expiry, body)
+        .map_err(rewrite)?
+        .write(&mut out)
+        .map_err(rewrite)?;
+    Ok(out)
+}
+
+/// A v7 coinbase whose miner reward can only be in a legacy transparent output,
+/// as read.
+struct LegacyRewardV7Coinbase {
+    branch: u32,
+    expiry: zcash_protocol::consensus::BlockHeight,
+    value_pool_deltas: Vec<zcash_primitives::transaction::bytes::ValuePoolDeltaBytes>,
+    effect_bundles: Vec<zcash_primitives::transaction::bytes::V7EffectBundleBytes>,
+    auth_bundles: Vec<zcash_primitives::transaction::bytes::V7AuthBundleBytes>,
+    /// Where the transparent entry, with at least one legacy output, is in
+    /// `effect_bundles`.
+    transparent: usize,
+}
+
+/// Read a v7 coinbase and refuse it unless its miner reward can only be in a
+/// legacy transparent output.
+///
+/// A v4-v6 coinbase as the JD path sees it pays the miner in a legacy output.
+/// A v7 coinbase can instead pay through a post-quantum output or a shielded
+/// bundle, and then its first legacy output can be a funding stream or a
+/// zero-value commitment (BPv1 `BP`, miner mesh `MR`). Which output a pool
+/// should take in that case is not decided here, so such a coinbase is
+/// refused rather than guessed at.
+fn read_legacy_reward_v7_coinbase(raw: &[u8]) -> Result<LegacyRewardV7Coinbase, BuilderError> {
+    use zcash_primitives::transaction::bytes::{
+        TransactionBodyBytes, TransactionBytes, V7EffectBundleBytes,
+    };
+
+    let rewrite = |e: std::io::Error| BuilderError::V7Rewrite(e.to_string());
+    let mut cursor = std::io::Cursor::new(raw);
+    let tx = TransactionBytes::read(&mut cursor).map_err(rewrite)?;
+    if cursor.position() as usize != raw.len() {
+        return Err(BuilderError::V7Rewrite(
+            "bytes follow the transaction".into(),
+        ));
+    }
+    let branch = tx
+        .raw_consensus_branch_id()
+        .ok_or_else(|| BuilderError::V7Rewrite("no consensus branch id".into()))?;
+    let expiry = tx.expiry_height();
+    let TransactionBodyBytes::V7(body) = tx.body() else {
+        return Err(BuilderError::V7Rewrite("not a v7 body".into()));
+    };
+    let bundles = body.effect_bundles();
+    if !bundles
+        .iter()
+        .any(|bundle| matches!(bundle, V7EffectBundleBytes::Coinbase(_)))
+    {
+        return Err(BuilderError::NotV7Coinbase);
+    }
+
+    let mut transparent = None;
+    for (index, bundle) in bundles.iter().enumerate() {
+        match bundle {
+            V7EffectBundleBytes::Coinbase(_) => {}
+            V7EffectBundleBytes::Transparent(effects) => {
+                if !effects.pq_outputs().is_empty() {
+                    return Err(BuilderError::V7RewardNotLegacy(
+                        "it has post-quantum outputs",
+                    ));
+                }
+                if !effects.outputs().is_empty() {
+                    transparent = Some(index);
+                }
+            }
+            V7EffectBundleBytes::Sapling(_) => {
+                return Err(BuilderError::V7RewardNotLegacy("it has a Sapling bundle"));
+            }
+            V7EffectBundleBytes::Orchard(_) => {
+                return Err(BuilderError::V7RewardNotLegacy("it has an Orchard bundle"));
+            }
+            V7EffectBundleBytes::Ironwood(_) => {
+                return Err(BuilderError::V7RewardNotLegacy("it has an Ironwood bundle"));
+            }
+            V7EffectBundleBytes::Opaque(_) => {
+                return Err(BuilderError::V7RewardNotLegacy(
+                    "it has a bundle this reader does not interpret",
+                ));
+            }
+        }
+    }
+    let transparent = transparent.ok_or(BuilderError::V7RewardNotLegacy(
+        "it has no legacy transparent output",
+    ))?;
+
+    Ok(LegacyRewardV7Coinbase {
+        branch,
+        expiry,
+        value_pool_deltas: body.value_pool_deltas().to_vec(),
+        effect_bundles: bundles.to_vec(),
+        auth_bundles: body.auth_bundles().to_vec(),
+        transparent,
+    })
+}
+
+/// The legacy transparent outputs `(value, scriptPubKey)` of a v7 coinbase
+/// whose miner reward can only be in one of them, in order.
+///
+/// Refused as [`replace_v7_coinbase_outputs`] refuses.
+pub fn v7_coinbase_legacy_outputs(raw: &[u8]) -> Result<Vec<(u64, Vec<u8>)>, BuilderError> {
+    use zcash_primitives::transaction::bytes::V7EffectBundleBytes;
+
+    let read = read_legacy_reward_v7_coinbase(raw)?;
+    let V7EffectBundleBytes::Transparent(effects) = &read.effect_bundles[read.transparent] else {
+        unreachable!("the index names the transparent entry");
+    };
+    effects
+        .outputs()
+        .iter()
+        .map(|output| {
+            let value = u64::try_from(output.value().to_i64())
+                .map_err(|_| BuilderError::V7Rewrite("a negative output value".into()))?;
+            Ok((value, output.script_pubkey().as_bytes().to_vec()))
+        })
+        .collect()
+}
+
+/// Replace the legacy transparent outputs of a v7 (ZIP 248) coinbase whose
+/// miner reward can only be in one of them.
+///
+/// Only the legacy output list changes. Their total must stay the same: the
+/// value pool deltas, the coinbase bundle and every other entry are written
+/// back as read, so a rewrite that changed the total would leave the
+/// transaction unbalanced, and it is refused instead. The txid changes with the
+/// outputs and is not computed here.
+pub fn replace_v7_coinbase_outputs(
+    raw: &[u8],
+    outputs: &[(u64, Vec<u8>)],
+) -> Result<Vec<u8>, BuilderError> {
+    use zcash_primitives::transaction::bytes::{
+        TransactionBytes, TransparentEffectsBytes, TransparentOutputBytes,
+        TransparentOutputValueBytes, TransparentScriptBytes, V7EffectBundleBytes,
+        V7TransactionBodyBytes,
+    };
+
+    let rewrite = |e: std::io::Error| BuilderError::V7Rewrite(e.to_string());
+    let mut read = read_legacy_reward_v7_coinbase(raw)?;
+    let V7EffectBundleBytes::Transparent(effects) = &read.effect_bundles[read.transparent] else {
+        unreachable!("the index names the transparent entry");
+    };
+
+    let before: i128 = effects
+        .outputs()
+        .iter()
+        .map(|output| i128::from(output.value().to_i64()))
+        .sum();
+    let after: i128 = outputs.iter().map(|(value, _)| i128::from(*value)).sum();
+    if before != after {
+        return Err(BuilderError::V7OutputValueChanged { before, after });
+    }
+    let new_outputs = outputs
+        .iter()
+        .map(|(value, script)| {
+            let value = i64::try_from(*value)
+                .map_err(|_| BuilderError::V7Rewrite("an output value past i64".into()))?;
+            Ok(TransparentOutputBytes::from_parts(
+                TransparentOutputValueBytes::from_i64(value),
+                TransparentScriptBytes::from_bytes(script.clone()),
+            ))
+        })
+        .collect::<Result<Vec<_>, BuilderError>>()?;
+    let effects = TransparentEffectsBytes::from_parts(
+        effects.inputs().to_vec(),
+        new_outputs,
+        effects.pq_inputs().to_vec(),
+        effects.pq_outputs().to_vec(),
+        effects.lock_time(),
+    );
+    read.effect_bundles[read.transparent] = V7EffectBundleBytes::Transparent(effects);
+
+    let body = V7TransactionBodyBytes::from_parts(
+        read.value_pool_deltas,
+        read.effect_bundles,
+        read.auth_bundles,
+    )
+    .map_err(rewrite)?;
+    let mut out = Vec::with_capacity(raw.len());
+    TransactionBytes::from_v7_parts(read.branch, read.expiry, body)
         .map_err(rewrite)?
         .write(&mut out)
         .map_err(rewrite)?;
