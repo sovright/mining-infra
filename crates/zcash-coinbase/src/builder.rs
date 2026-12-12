@@ -38,8 +38,11 @@ pub enum BuilderError {
     CoinbaseDataTooLarge(usize),
     #[error("v7 coinbase could not be rewritten: {0}")]
     V7Rewrite(String),
+    /// The coinbase has something that, in Zakura's template order, can put the
+    /// miner reward outside the first legacy output. It names what was found;
+    /// that does not prove where the reward is.
     #[error(
-        "the miner reward of this v7 coinbase is not in a legacy transparent output ({0}), \
+        "this v7 coinbase may pay its miner reward outside a legacy transparent output ({0}), \
          and which output a pool should take there is not decided"
     )]
     V7RewardNotLegacy(&'static str),

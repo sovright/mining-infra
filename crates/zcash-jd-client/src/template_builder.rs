@@ -470,12 +470,14 @@ mod tests {
         );
     }
 
-    /// A template whose coinbase is the Zakura v7 (NU8) vector "coinbase paying
-    /// one PQ output", kept in `sovright-relay`.
+    /// Names of two Zakura v7 (NU8) vectors kept in `sovright-relay`: a coinbase
+    /// whose only effects are its legacy outputs and the coinbase bundle, and a
+    /// coinbase that pays its miner through a PQ output.
     const LEGACY_REWARD_V7_COINBASE: &str =
         "deltas: transparent, coinbase; effects: transparent, coinbase; auth: none";
     const PQ_REWARD_V7_COINBASE: &str = "coinbase paying one PQ output";
 
+    /// A template whose coinbase is the PQ-reward vector.
     fn v7_template() -> BlockTemplate {
         v7_template_of(PQ_REWARD_V7_COINBASE)
     }
@@ -509,8 +511,8 @@ mod tests {
         let err = builder.build_coinbase(&template).unwrap_err();
         assert!(
             err.to_string().contains(
-                "cannot put the pool output in this v7 coinbase: the miner reward of this v7 \
-                 coinbase is not in a legacy transparent output (it has post-quantum outputs)"
+                "cannot put the pool output in this v7 coinbase: this v7 coinbase may pay its \
+                 miner reward outside a legacy transparent output (it has post-quantum outputs)"
             ),
             "{err}"
         );
@@ -662,6 +664,57 @@ mod tests {
             (a.block_height, a.coinbase_data),
             (b.block_height, b.coinbase_data)
         );
+    }
+
+    #[test]
+    fn a_miner_split_beside_funding_streams_and_commitments_moves_exactly_one_zatoshi() {
+        // The same coinbase as above: reward, two funding streams, `BP`, `MR`.
+        let mut template = v7_template_of(LEGACY_REWARD_V7_COINBASE);
+        let (total, reward_script) =
+            zcash_coinbase::builder::v7_coinbase_legacy_outputs(&template.coinbase).unwrap()[0]
+                .clone();
+        let mut p2sh = vec![0xa9, 0x14];
+        p2sh.extend_from_slice(&[0x33; 20]);
+        p2sh.push(0x87);
+        let mut p2pkh = vec![0x76, 0xa9, 0x14];
+        p2pkh.extend_from_slice(&[0x44; 20]);
+        p2pkh.extend_from_slice(&[0x88, 0xac]);
+        let mut bp = vec![0x6a, 0x23, b'B', b'P', 0x01];
+        bp.extend_from_slice(&[0xc0; 32]);
+        let mut mr = vec![0x6a, 0x17, b'M', b'R', 0x01];
+        mr.extend_from_slice(&[0x55; 20]);
+        let reward = total - 3_000;
+        let declared = vec![
+            (reward, reward_script),
+            (2_000, p2sh),
+            (1_000, p2pkh),
+            (0, bp),
+            (0, mr),
+        ];
+        template.coinbase =
+            zcash_coinbase::builder::replace_v7_coinbase_outputs(&template.coinbase, &declared)
+                .unwrap();
+
+        let miner_script = vec![0x51, 0x52];
+        let builder = TemplateBuilder::new(
+            POOL_SCRIPT.to_vec(),
+            256,
+            Some(format!("hex:{}", hex::encode(&miner_script))),
+        );
+        let coinbase = builder.build_coinbase(&template).unwrap();
+        let after = zcash_coinbase::builder::v7_coinbase_legacy_outputs(&coinbase).unwrap();
+
+        assert_eq!(after.len(), declared.len() + 1);
+        // The pool output loses exactly one zatoshi.
+        assert_eq!(after[0], (reward - 1, POOL_SCRIPT.to_vec()));
+        // Funding streams, `BP` and `MR`: same values, scripts and places.
+        assert_eq!(after[1..declared.len()], declared[1..]);
+        // The miner output gets exactly that zatoshi, after every other output.
+        assert_eq!(after[declared.len()], (1, miner_script));
+        // The total does not change.
+        let sum = |outputs: &[(u64, Vec<u8>)]| -> u64 { outputs.iter().map(|o| o.0).sum() };
+        assert_eq!(sum(&after), sum(&declared));
+        assert_eq!(sum(&after), total);
     }
 
     #[test]
