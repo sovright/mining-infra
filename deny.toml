@@ -23,6 +23,12 @@ ignore = [
     # talking to our own collector. The relay, sidecar and ingress use h2
     # 0.4.20. Clear this by upgrading the opentelemetry stack.
     { id = "RUSTSEC-2026-0258", reason = "h2 0.3 has no fix; servers are HTTP/1-only, h2 0.3 remains only in the OTLP client to our own collector" },
+    # chrono is unmaintained and the advisory lists no safe upgrade. No
+    # workspace crate uses it directly: it arrives only through the NU8-pinned
+    # Zakura crates zakura-chain 14, zakura-header-chain 5.2 and
+    # zakura-network 15. Zebra ignores the same advisory. Clear this once
+    # Zakura moves off chrono.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade; it reaches the tree only through the pinned Zakura NU8 crates" },
 ]
 
 # ── Licenses ─────────────────────────────────────────────────────────────────
