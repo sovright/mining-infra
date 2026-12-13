@@ -17,6 +17,9 @@ snow = { version = "0.10", default-features = false, features = ["use-curve25519
 # wipes its key copy, the one-time Poly1305 key and the ChaCha state only with it;
 # 0.10 did so unconditionally. Feature unification turns it on for snow's copy.
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+# chacha20 0.10 does not pass `zeroize` on to cipher (0.9 did), so the keystream
+# buffer of cipher's StreamCipherCoreWrapper is wiped on drop only with this.
+cipher = { version = "0.5", default-features = false, features = ["zeroize"] }
 thiserror.workspace = true
 tracing.workspace = true
 rand = "0.8"
