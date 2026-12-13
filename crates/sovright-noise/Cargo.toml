@@ -7,12 +7,12 @@ license.workspace = true
 description = "Noise Protocol encryption for Sovright mining infrastructure"
 
 [dependencies]
-snow = "0.9"
+snow = "0.10"
 thiserror.workspace = true
 tracing.workspace = true
 rand = "0.8"
 hex.workspace = true
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 tokio = { workspace = true, features = ["net", "io-util"] }
 zeroize = { version = "1", features = ["derive"] }
 

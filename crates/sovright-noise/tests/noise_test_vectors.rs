@@ -30,12 +30,14 @@ fn do_handshake() -> (snow::TransportState, snow::TransportState) {
     // Build initiator (knows server's public key)
     let mut initiator = Builder::new(NOISE_PATTERN.parse().unwrap())
         .remote_public_key(&server_pub)
+        .unwrap()
         .build_initiator()
         .unwrap();
 
     // Build responder (has server's private key)
     let mut responder = Builder::new(NOISE_PATTERN.parse().unwrap())
         .local_private_key(&server_priv)
+        .unwrap()
         .build_responder()
         .unwrap();
 
@@ -131,11 +133,13 @@ fn test_handshake_message_lengths() {
 
     let mut initiator = Builder::new(NOISE_PATTERN.parse().unwrap())
         .remote_public_key(&server_pub)
+        .unwrap()
         .build_initiator()
         .unwrap();
 
     let mut responder = Builder::new(NOISE_PATTERN.parse().unwrap())
         .local_private_key(&server_priv)
+        .unwrap()
         .build_responder()
         .unwrap();
 

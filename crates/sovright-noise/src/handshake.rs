@@ -37,6 +37,7 @@ impl NoiseInitiator {
         let builder: Builder<'_> = Builder::new(crate::NOISE_PATTERN.parse().unwrap());
         let mut handshake = builder
             .remote_public_key(self.server_public_key.as_bytes())
+            .map_err(HandshakeError::Snow)?
             .build_initiator()
             .map_err(HandshakeError::Snow)?;
 
@@ -100,6 +101,7 @@ impl NoiseResponder {
         let builder: Builder<'_> = Builder::new(crate::NOISE_PATTERN.parse().unwrap());
         let mut handshake = builder
             .local_private_key(self.keypair.private_bytes())
+            .map_err(HandshakeError::Snow)?
             .build_responder()
             .map_err(HandshakeError::Snow)?;
 
