@@ -9,7 +9,10 @@ description = "Noise Protocol encryption for Sovright mining infrastructure"
 [dependencies]
 # Only the primitives of Noise_NK_25519_ChaChaPoly_BLAKE2s (NOISE_PATTERN), plus
 # getrandom for key generation. The default features also build AES-GCM and SHA-2.
-snow = { version = "0.10", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
+# No `std`: snow builds on `alloc` without it, and its `std` feature names the
+# optional p256, blake3, ring and sha2 dependencies through weak features
+# (`p256?/std`, ...), which puts them in Cargo.lock and in what cargo vet checks.
+snow = { version = "0.10", default-features = false, features = ["use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
 thiserror.workspace = true
 tracing.workspace = true
 rand = "0.8"
