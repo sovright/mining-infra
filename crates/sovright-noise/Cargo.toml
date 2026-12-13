@@ -7,7 +7,9 @@ license.workspace = true
 description = "Noise Protocol encryption for Sovright mining infrastructure"
 
 [dependencies]
-snow = "0.10"
+# Only the primitives of Noise_NK_25519_ChaChaPoly_BLAKE2s (NOISE_PATTERN), plus
+# getrandom for key generation. The default features also build AES-GCM and SHA-2.
+snow = { version = "0.10", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
 thiserror.workspace = true
 tracing.workspace = true
 rand = "0.8"
