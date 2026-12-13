@@ -58,3 +58,8 @@ zcash_protocol = { version = "=0.12.0-pre.1", default-features = false }
 # See vendor/reed-solomon-erasure/SOVRIGHT-PATCH.md.
 [patch.crates-io]
 reed-solomon-erasure = { path = "vendor/reed-solomon-erasure" }
+# zakura-quic 0.5.0 still uses curve25519-dalek 4.1.3 (RUSTSEC-2026-0620).
+# Same version from the erenyegit/zakura fork, with only the workspace
+# requirement moved to curve25519-dalek 5.1. Cargo pins the exact commit.
+# Remove once zakura-quic is released with 5.1.
+zakura-quic = { git = "https://github.com/erenyegit/zakura.git", rev = "748d182625ad6c1f25a4a25df8928f67c2e7e9ee" }

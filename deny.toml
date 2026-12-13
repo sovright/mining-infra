@@ -71,11 +71,19 @@ highlight = "all"
 deny = []
 
 # ── Sources ──────────────────────────────────────────────────────────────────
-# Every dependency resolves from crates.io or a path in this repository. No
-# git dependencies and no alternate registries. The vendored
-# reed-solomon-erasure is a path dependency (vendor/).
+# Every dependency resolves from crates.io or a path in this repository, with
+# one exception: zakura-quic is patched from the erenyegit/zakura fork (see
+# the root Cargo.toml), and brings zakura-rt from the same repository. No
+# alternate registries. The vendored reed-solomon-erasure is a path
+# dependency (vendor/).
+#
+# The allow-git entry permits the erenyegit/zakura repository as a whole:
+# cargo-deny matches the host and path, not the commit. Cargo pins the
+# commit (`rev` in Cargo.toml, recorded in Cargo.lock).
+# required-git-spec = "rev" applies to every git source, not only this one.
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["https://github.com/erenyegit/zakura"]
+required-git-spec = "rev"

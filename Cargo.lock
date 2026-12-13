@@ -724,21 +724,6 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "4.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "curve25519-dalek-derive",
- "fiat-crypto 0.2.9",
- "rustc_version",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "curve25519-dalek"
 version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
@@ -746,7 +731,7 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "curve25519-dalek-derive",
- "fiat-crypto 0.3.0",
+ "fiat-crypto",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -903,12 +888,6 @@ dependencies = [
  "quote",
  "syn 2.0.117",
 ]
-
-[[package]]
-name = "fiat-crypto"
-version = "0.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "fiat-crypto"
@@ -3250,7 +3229,7 @@ checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
 dependencies = [
  "blake2",
  "chacha20poly1305",
- "curve25519-dalek 5.1.0",
+ "curve25519-dalek",
  "getrandom 0.4.2",
  "rustc_version",
  "subtle",
@@ -4633,7 +4612,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
- "curve25519-dalek 5.1.0",
+ "curve25519-dalek",
  "rand_core 0.10.1",
  "zeroize",
 ]
@@ -4924,7 +4903,7 @@ dependencies = [
  "zakura-jsonl-trace",
  "zakura-node-services",
  "zakura-quic",
- "zakura-rt",
+ "zakura-rt 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -4938,7 +4917,7 @@ dependencies = [
  "tower 0.5.3",
  "zakura-chain",
  "zakura-header-chain",
- "zakura-rt",
+ "zakura-rt 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -5060,11 +5039,10 @@ dependencies = [
 [[package]]
 name = "zakura-quic"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4f5b347863b350f0db36b29094c02c153a5ecb2f5d9dbf4c35efa8cf2bde0c5"
+source = "git+https://github.com/erenyegit/zakura.git?rev=748d182625ad6c1f25a4a25df8928f67c2e7e9ee#748d182625ad6c1f25a4a25df8928f67c2e7e9ee"
 dependencies = [
  "bytes",
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek",
  "futures",
  "hex",
  "libc",
@@ -5078,7 +5056,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
- "zakura-rt",
+ "zakura-rt 0.3.0 (git+https://github.com/erenyegit/zakura.git?rev=748d182625ad6c1f25a4a25df8928f67c2e7e9ee)",
  "zeroize",
 ]
 
@@ -5117,6 +5095,18 @@ name = "zakura-rt"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09b09fe0a7a1594706302cb895f8a9cce0d428126b311ee7273e60897afeeef5"
+dependencies = [
+ "pin-project-lite",
+ "rand 0.10.3",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+]
+
+[[package]]
+name = "zakura-rt"
+version = "0.3.0"
+source = "git+https://github.com/erenyegit/zakura.git?rev=748d182625ad6c1f25a4a25df8928f67c2e7e9ee#748d182625ad6c1f25a4a25df8928f67c2e7e9ee"
 dependencies = [
  "pin-project-lite",
  "rand 0.10.3",
