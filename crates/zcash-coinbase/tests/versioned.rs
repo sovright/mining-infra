@@ -162,18 +162,20 @@ fn replacement_must_keep_the_output_total() {
     assert!(versioned::with_transparent_outputs(&tx, &outputs).is_err());
 }
 
+/// The NU7 testnet coinbase pays its miner reward through an Ironwood action, and
+/// that bundle's binding signature commits to the transparent outputs. Rewriting
+/// them would leave a signature that no longer verifies, so it is refused.
 #[test]
-fn v6_coinbase_outputs_can_be_replaced() {
+fn a_shielded_v6_coinbase_is_not_rewritten() {
     let f = &fixtures()["v6_testnet_block_4465026"];
     let tx = bytes(f, "tx");
     let mut outputs = parse_transaction(&tx).unwrap().outputs;
     outputs[0].script_pubkey = vec![0x51];
 
-    let rebuilt = versioned::with_transparent_outputs(&tx, &outputs).unwrap();
-    let reparsed = parse_transaction(&rebuilt).unwrap();
-    assert_eq!(reparsed.version, 6);
-    assert_eq!(reparsed.outputs[0].script_pubkey, vec![0x51]);
-    assert_eq!(reparsed.inputs.len(), 1);
+    let error = versioned::with_transparent_outputs(&tx, &outputs)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Ironwood"), "{error}");
 }
 
 #[test]

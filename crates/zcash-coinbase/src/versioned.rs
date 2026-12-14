@@ -159,6 +159,28 @@ pub(crate) fn parsed_parts(raw: &[u8]) -> Result<TransparentParts, ParseError> {
 /// balances, which the serializer refuses.
 pub fn with_transparent_outputs(raw: &[u8], outputs: &[TxOut]) -> Result<Vec<u8>, ParseError> {
     let tx = read(raw)?;
+    // A shielded bundle's binding signature signs the ZIP 244 / ZIP 248 sighash,
+    // which commits to the transparent outputs. Rewriting them would keep a
+    // signature that no longer verifies, and the block would be invalid. Such a
+    // coinbase may also pay its miner reward inside the shielded bundle, so the
+    // legacy outputs would not be the reward to take.
+    let shielded: Vec<&str> = [
+        ("Sapling", tx.sapling_bundle().is_some()),
+        ("Orchard", tx.orchard_bundle().is_some()),
+        ("Ironwood", tx.ironwood_bundle().is_some()),
+        ("uninterpreted", !tx.uninterpreted_bundles().is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(name, present)| present.then_some(name))
+    .collect();
+    if !shielded.is_empty() {
+        return Err(ParseError::Malformed(format!(
+            "refusing to rewrite the outputs of a coinbase with a {} bundle: its binding \
+             signature commits to them, and it may pay its miner reward outside a legacy \
+             transparent output",
+            shielded.join(", ")
+        )));
+    }
     let old_total = tx
         .transparent_bundle()
         .map(|bundle| {
