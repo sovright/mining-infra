@@ -13,5 +13,9 @@ byteorder.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+zcash_primitives.workspace = true
+zcash_protocol.workspace = true
+zcash_transparent.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true

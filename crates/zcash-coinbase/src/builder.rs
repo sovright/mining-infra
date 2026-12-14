@@ -10,6 +10,8 @@ use thiserror::Error;
 pub enum BuilderError {
     #[error("parse error: {0}")]
     Parse(#[from] tx_parse::ParseError),
+    #[error("pool tag injection supports v4 coinbases only, got v{0}")]
+    UnsupportedVersion(u32),
     #[error("coinbase has no inputs")]
     NoInputs,
     #[error("coinbase scriptSig too large after tag injection: {0} bytes")]
@@ -32,6 +34,11 @@ pub struct BuiltCoinbase {
 /// The resulting scriptSig must be <= 100 bytes (consensus limit).
 pub fn build_coinbase(raw_coinbase: &[u8], pool_tag: &[u8]) -> Result<BuiltCoinbase, BuilderError> {
     let parsed = tx_parse::parse_transaction(raw_coinbase)?;
+    // From v5 the scriptSig is not where this rewrite puts it, and from v7 a
+    // coinbase has no input at all.
+    if parsed.version != 4 {
+        return Err(BuilderError::UnsupportedVersion(parsed.version));
+    }
 
     if parsed.inputs.is_empty() {
         return Err(BuilderError::NoInputs);

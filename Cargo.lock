@@ -5387,9 +5387,13 @@ dependencies = [
  "blake2b_simd",
  "byteorder",
  "hex",
+ "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.18",
  "tracing",
+ "zcash_primitives",
+ "zcash_protocol",
+ "zcash_transparent",
 ]
 
 [[package]]
@@ -5445,6 +5449,7 @@ dependencies = [
  "hex",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "sovright-noise",
  "thiserror 2.0.18",

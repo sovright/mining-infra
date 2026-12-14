@@ -1,6 +1,7 @@
 //! Zcash transaction parsing for coinbase transactions.
 //!
-//! Supports v4 (Sapling/overwinter+) transaction format.
+//! v4 (Sapling) transactions are read here byte by byte. v5, v6 and v7 go
+//! through [`crate::versioned`], which uses `zcash_primitives`.
 
 use byteorder::{LittleEndian, ReadBytesExt};
 use std::io::Cursor;
@@ -14,6 +15,8 @@ pub enum ParseError {
     UnsupportedVersion(u32),
     #[error("invalid compact size at offset {0}")]
     InvalidCompactSize(usize),
+    #[error("malformed transaction: {0}")]
+    Malformed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -130,7 +133,7 @@ fn read_u64_le(data: &[u8], cursor: &mut usize) -> Result<u64, ParseError> {
     Ok(rdr.read_u64::<LittleEndian>().unwrap())
 }
 
-/// Parse a Zcash v4 (overwinter+) transaction from raw bytes.
+/// Parse a Zcash v4, v5, v6 or v7 transaction from raw bytes.
 ///
 /// This parses the transparent portion of the transaction (version, version_group_id,
 /// inputs, outputs, lock_time, expiry_height) and records the offset where trailing
@@ -150,7 +153,23 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
     let is_overwinter_plus = (header >> 31) == 1;
     let version = header & 0x7fff_ffff;
 
-    if version != 4 && version != 5 {
+    if is_overwinter_plus && crate::versioned::is_versioned(version) {
+        let parts = crate::versioned::parsed_parts(data)?;
+        return Ok(ParsedTx {
+            version,
+            is_overwinter_plus,
+            version_group_id: Some(parts.version_group_id),
+            inputs: parts.inputs,
+            outputs: parts.outputs,
+            lock_time: parts.lock_time,
+            expiry_height: Some(parts.expiry_height),
+            raw: data.to_vec(),
+            // The shielded and coinbase bundles of v5 and later do not follow
+            // the transparent part; nothing here edits them by offset.
+            trailing_data_offset: None,
+        });
+    }
+    if version != 4 {
         return Err(ParseError::UnsupportedVersion(version));
     }
 

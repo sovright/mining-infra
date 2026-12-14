@@ -4,3 +4,4 @@ pub mod builder;
 pub mod reward;
 pub mod tx_parse;
 pub mod validator;
+pub mod versioned;

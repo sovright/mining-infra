@@ -53,6 +53,7 @@ sha2 = "0.10"
 zcash_encoding = { version = "=0.6.0", default-features = false, features = ["std"] }
 zcash_primitives = { version = "=0.32.0-pre.1", default-features = false, features = ["std"] }
 zcash_protocol = { version = "=0.12.0", default-features = false }
+zcash_transparent = { version = "=0.13.0-pre.1", default-features = false }
 
 # reed-solomon-erasure 6.0.0 is unreleased upstream since 2022 and pins
 # lru 0.7 (RUSTSEC-2026-0253). Same version, patched dependencies.
