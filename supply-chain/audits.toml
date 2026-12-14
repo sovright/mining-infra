@@ -7,6 +7,12 @@ criteria = "safe-to-deploy"
 delta = "0.5.0 -> 0.6.0-pre.0"
 notes = "Reviewed for the NU8 bump at the maintainer's request (PR #150). Adds Vector::read_bytes/write_bytes (reads in bounded 4 KiB chunks, so a declared length cannot force a large allocation), a typed ReverseHexError with an explicit length check, a criterion bench and tests. No unsafe code (crate keeps deny(unsafe_code)), no build script, no file, network or process access."
 
+[[audits.zcash_encoding]]
+who = "Claude <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "0.6.0-pre.0 -> 0.6.0"
+notes = "Release of the reviewed prerelease, re-pinned for the Mainnet NU8 height (PR #150). Only the version number, the CHANGELOG date and a trailing newline change; no source changes."
+
 [[audits.zcash_script]]
 who = "Claude <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
@@ -368,7 +374,7 @@ criteria = "safe-to-deploy"
 user-id = 169181 # Kris Nuttycombe (nuttycom)
 start = "2024-01-27"
 end = "2027-12-12"
-notes = "Critical crate (see supply-chain/README.md); trusting the upstream publisher for the NU8 librustzcash prereleases, as chosen by the maintainer."
+notes = "Critical crate (see supply-chain/README.md); trusting the upstream publisher for the NU8 librustzcash releases (0.12.0 schedules Mainnet NU8), as chosen by the maintainer."
 
 [[trusted.zcash_transparent]]
 criteria = "safe-to-deploy"

@@ -476,9 +476,8 @@ mod tests {
 
     /// The pinned zcash crates must keep NU7 where it activated (ZIP 259,
     /// Zebra 7.0.0) and schedule NU8 where Zakura does: Testnet 4,726,000 from
-    /// Zakura 1.9.2, no Mainnet height yet. The hint names NU8's branch id.
-    /// When Mainnet NU8 gets a height, this test is the reminder to pin a
-    /// release that carries it.
+    /// Zakura 1.9.2 and Mainnet 3,685,000 from zcash_protocol 0.12.0. The hint
+    /// names NU8's branch id.
     #[test]
     fn pinned_protocol_crate_schedules_nu8_like_zakura() {
         use zcash_protocol::consensus::{
@@ -492,7 +491,10 @@ mod tests {
             TEST_NETWORK.activation_height(NetworkUpgrade::Nu7),
             Some(BlockHeight::from_u32(4_465_026))
         );
-        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
+        assert_eq!(
+            MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(3_685_000))
+        );
         assert_eq!(
             TEST_NETWORK.activation_height(NetworkUpgrade::Nu8),
             Some(BlockHeight::from_u32(4_726_000))

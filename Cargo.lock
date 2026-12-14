@@ -5546,9 +5546,9 @@ dependencies = [
 
 [[package]]
 name = "zcash_encoding"
-version = "0.6.0-pre.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0adabdffa912cc7be4b6537324f23af691dcc724e13de97a030ce6989e460fab"
+checksum = "794f61a459ad5cd3dd60ab5b2e9a1756fe0de2bedbf8c256d510886c7b507d81"
 dependencies = [
  "corez",
  "hex",
@@ -5598,9 +5598,9 @@ dependencies = [
 
 [[package]]
 name = "zcash_protocol"
-version = "0.12.0-pre.1"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71eb555a0861fdde1340f08c14a6dbcfecc5cf23dcfa604bd10212f5b0cf2a02"
+checksum = "8c0d86c88503ff8660e363be5b485bff22576e7eb68fdf14cb6bf4ec9b9ee664"
 dependencies = [
  "corez",
  "hex",

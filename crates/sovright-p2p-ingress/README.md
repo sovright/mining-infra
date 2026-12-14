@@ -276,10 +276,10 @@ payloads rather than request order.
 
 NU8 (Zakura 1.9.2 and later) uses consensus branch ID `0x42e13092` and adds
 ZIP 248 v7 transactions (version group ID `0x8787A320`). It activates on
-Testnet at height 4,726,000; Mainnet has no height yet. The parser is pinned to
-`zcash_primitives =0.32.0-pre.1`, `zcash_protocol =0.12.0-pre.1` and
-`zcash_encoding =0.6.0-pre.0`, the first upstream releases that read v7 and
-schedule NU8. Their v7 txids and authorizing data commitments match Zakura's
+Testnet at height 4,726,000 and on Mainnet at height 3,685,000. The parser is
+pinned to `zcash_primitives =0.32.0-pre.1`, `zcash_protocol =0.12.0` and
+`zcash_encoding =0.6.0`; `zcash_protocol 0.12.0` is the first release that
+schedules the Mainnet height. Their v7 txids and authorizing data commitments match Zakura's
 known-answer vectors, including post-quantum transparent inputs and outputs and
 a v7 coinbase (`crates/sovright-relay/tests/fixtures/zakura_v7_vectors.json`).
 
@@ -292,13 +292,18 @@ a v7 coinbase (`crates/sovright-relay/tests/fixtures/zakura_v7_vectors.json`).
   `coinbaseData`, read whole. A miner paid only to a post-quantum receiver has
   no legacy transparent script, so `miner_script` names the largest legacy
   output, if any.
-- **Protocol version:** testnet advertises `170200`, which Zakura requires from
-  NU8 activation (ZIP 204). Mainnet stays `170190` until NU8 has a mainnet
-  height, when it moves to `170210`.
+- **Protocol version:** testnet advertises `170200` and mainnet `170210`, which
+  Zakura requires from NU8 activation (ZIP 204) and uses to refuse older
+  remotes after it.
+- **Peer floor before activation:** the relay, tx-feed and observation paths
+  refuse peers below the advertised version, so mainnet now needs `170210`
+  peers. Until NU8 activates, peers that have not upgraded still advertise
+  `170190`. To keep them, set `SOVRIGHT_P2P_FORWARDING_MIN_PEER_VERSION=170190`
+  and remove it after height 3,685,000.
 
 ### NU7 candidate compatibility
 
-The mainnet ingress advertises protocol `170190` (ZIP 259). The transaction
+Before NU8, the mainnet ingress advertised protocol `170190` (ZIP 259). The transaction
 parser is pinned to `zcash_primitives =0.31.0-pre.0` and
 `zcash_protocol =0.11.0-pre.0`: the previous 0.10.x protocol dependency does not
 recognize finalized NU7 branch ID `0x77190AD9`. Bumping only the advertised
@@ -326,7 +331,7 @@ dependency build on testnet or an isolated network.
 
 Set `SOVRIGHT_P2P_NETWORK=mainnet` (the default) or `testnet`. This selects
 network magic, the default peer port (8233/18233), and advertised protocol
-version (170190/170200). Unknown values fail startup. No arbitrary protocol
+version (170210/170200). Unknown values fail startup. No arbitrary protocol
 version override is supported.
 
 Testnet is currently **observation-only**. It has no implicit DNS seeds; provide
@@ -376,7 +381,7 @@ RUST_LOG=info cargo run -p sovright-p2p-ingress --locked
 ```
 
 Observation mode sets the handshake transaction relay flag and, like the relay
-and tx-feed paths, refuses peers below the network's protocol version (170190 on
+and tx-feed paths, refuses peers below the network's protocol version (170210 on
 mainnet). Announcements are recorded before fetch selection, even when caching
 and transaction forwarding are disabled, within per-connection budgets: block
 announcements once each, a burst of 2 then one per 20 s; transaction

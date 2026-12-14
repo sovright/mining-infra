@@ -1566,17 +1566,21 @@ mod tests {
     #[test]
     fn parses_pre_activation_forwarding_floor() {
         let _lock = ENV_LOCK.lock().unwrap();
-        let _guard = EnvGuard::set(&forwarding_floor_env(Some("170160")));
-        assert_eq!(
-            Config::from_env().unwrap().forwarding_min_peer_version,
-            Some(170_160)
-        );
+        // 170190 is the NU7 mainnet version, kept as a floor until NU8
+        // activates on Mainnet at height 3,685,000.
+        for (value, floor) in [("170160", 170_160), ("170190", 170_190)] {
+            let _guard = EnvGuard::set(&forwarding_floor_env(Some(value)));
+            assert_eq!(
+                Config::from_env().unwrap().forwarding_min_peer_version,
+                Some(floor)
+            );
+        }
     }
 
     #[test]
     fn forwarding_floor_must_sit_between_observation_floor_and_advertised_version() {
         let _lock = ENV_LOCK.lock().unwrap();
-        for bad in ["170119", "170191", "-1", "nu7", ""] {
+        for bad in ["170119", "170211", "-1", "nu7", ""] {
             let _guard = EnvGuard::set(&forwarding_floor_env(Some(bad)));
             let err = Config::from_env().unwrap_err().to_string();
             assert!(
