@@ -966,6 +966,9 @@ impl PoolServer {
                 bits: template.header.bits,
                 time: template.header.time,
                 txids: template_txids,
+                tx_auth_leaves: CurrentTemplateContext::tx_auth_leaves_from_hex(
+                    template.transactions.iter().map(|tx| tx.data.as_str()),
+                ),
                 coinbase_tx_len: template.coinbase.len(),
             })
             .await;

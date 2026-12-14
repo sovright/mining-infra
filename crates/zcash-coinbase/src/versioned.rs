@@ -287,3 +287,29 @@ pub fn auth_data_root(leaves: &[[u8; 32]]) -> [u8; 32] {
 pub fn coinbase_only_auth_data_root(coinbase: &[u8]) -> Result<[u8; 32], ParseError> {
     Ok(auth_data_root(&[auth_data_leaf(coinbase)?]))
 }
+
+/// The `hashAuthDataRoot` leaves of `transactions`, in order. A transaction
+/// that cannot be read fails with its index.
+pub fn auth_data_leaves<T: AsRef<[u8]>>(transactions: &[T]) -> Result<Vec<[u8; 32]>, ParseError> {
+    transactions
+        .iter()
+        .enumerate()
+        .map(|(index, raw)| {
+            auth_data_leaf(raw.as_ref()).map_err(|e| {
+                ParseError::Malformed(format!("block transaction {index} auth data: {e}"))
+            })
+        })
+        .collect()
+}
+
+/// `hashAuthDataRoot` for a block of `coinbase` followed by the transactions
+/// whose leaves are `tx_leaves`, in block order (the order the Merkle root uses).
+pub fn block_auth_data_root(
+    coinbase: &[u8],
+    tx_leaves: &[[u8; 32]],
+) -> Result<[u8; 32], ParseError> {
+    let mut leaves = Vec::with_capacity(tx_leaves.len() + 1);
+    leaves.push(auth_data_leaf(coinbase)?);
+    leaves.extend_from_slice(tx_leaves);
+    Ok(auth_data_root(&leaves))
+}

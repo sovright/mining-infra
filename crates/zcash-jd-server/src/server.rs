@@ -104,11 +104,15 @@ fn share_dedup_key(share: &JdShare) -> [u8; 32] {
 fn recompute_coinbase_only_block_commitments(
     coinbase_tx: &[u8],
     chain_history_root: [u8; 32],
+    tx_auth_leaves: &[[u8; 32]],
 ) -> std::result::Result<[u8; 32], String> {
+    // The submitted block carries the coinbase followed by every template
+    // transaction, so the auth data root covers all of them in Merkle order.
     // From v5 the coinbase's leaf is its own auth commitment, which already
     // binds the consensus branch id; a v7 coinbase has no transparent input.
-    let auth_data_root = zcash_coinbase::versioned::coinbase_only_auth_data_root(coinbase_tx)
-        .map_err(|e| format!("declared coinbase cannot be parsed for commitments: {}", e))?;
+    let auth_data_root =
+        zcash_coinbase::versioned::block_auth_data_root(coinbase_tx, tx_auth_leaves)
+            .map_err(|e| format!("declared coinbase cannot be parsed for commitments: {}", e))?;
     Ok(calculate_block_commitments_hash(&Hash256(chain_history_root), &Hash256(auth_data_root)).0)
 }
 
@@ -122,7 +126,28 @@ pub struct CurrentTemplateContext {
     pub bits: u32,
     pub time: u32,
     pub txids: Vec<[u8; 32]>,
+    /// The `hashAuthDataRoot` leaves of the template transactions, in the
+    /// order of `txids`, or why they could not be computed. Coinbase-Only
+    /// declarations are refused without them.
+    pub tx_auth_leaves: std::result::Result<Vec<[u8; 32]>, String>,
     pub coinbase_tx_len: usize,
+}
+
+impl CurrentTemplateContext {
+    /// The `hashAuthDataRoot` leaves of template transactions given as hex.
+    pub fn tx_auth_leaves_from_hex<'a>(
+        transactions: impl IntoIterator<Item = &'a str>,
+    ) -> std::result::Result<Vec<[u8; 32]>, String> {
+        let raw = transactions
+            .into_iter()
+            .enumerate()
+            .map(|(index, data)| {
+                hex::decode(data)
+                    .map_err(|e| format!("template transaction {index} is not valid hex: {e}"))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        zcash_coinbase::versioned::auth_data_leaves(&raw).map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -440,9 +465,33 @@ impl JdServer {
                 ));
             }
 
+            let tx_auth_leaves = match &template.tx_auth_leaves {
+                Ok(leaves) if leaves.len() == template.txids.len() => leaves,
+                Ok(leaves) => {
+                    return Err(SetCustomMiningJobError::new(
+                        request.channel_id,
+                        request.request_id,
+                        SetCustomMiningJobErrorCode::Other,
+                        format!(
+                            "pool template has {} transaction auth digests for {} txids",
+                            leaves.len(),
+                            template.txids.len()
+                        ),
+                    ));
+                }
+                Err(reason) => {
+                    return Err(SetCustomMiningJobError::new(
+                        request.channel_id,
+                        request.request_id,
+                        SetCustomMiningJobErrorCode::Other,
+                        format!("pool template has no transaction auth digests: {reason}"),
+                    ));
+                }
+            };
             let expected_block_commitments = recompute_coinbase_only_block_commitments(
                 &request.coinbase_tx,
                 template.chain_history_root,
+                tx_auth_leaves,
             )
             .map_err(|reason| {
                 SetCustomMiningJobError::new(
@@ -2403,6 +2452,7 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
+                tx_auth_leaves: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
             })
             .await;
@@ -2444,7 +2494,8 @@ mod tests {
         let chain_history_root = [0x42; 32];
         let consensus_branch_id = 0xc8e7_1055;
         let declared_block_commitments =
-            recompute_coinbase_only_block_commitments(&coinbase_tx, chain_history_root).unwrap();
+            recompute_coinbase_only_block_commitments(&coinbase_tx, chain_history_root, &[])
+                .unwrap();
         assert_ne!(declared_block_commitments, [0xcc; 32]);
 
         server
@@ -2455,6 +2506,7 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
+                tx_auth_leaves: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
                 chain_history_root,
                 consensus_branch_id,
@@ -2483,6 +2535,96 @@ mod tests {
         assert!(response.is_ok());
     }
 
+    /// Declares a Coinbase-Only job against a template with one transaction
+    /// whose auth leaf is `[0x77; 32]`, using `tx_auth_leaves` as the pool's.
+    async fn declare_against_one_tx_template(
+        tx_auth_leaves: std::result::Result<Vec<[u8; 32]>, String>,
+        declared_leaves: &[[u8; 32]],
+    ) -> std::result::Result<SetCustomMiningJobSuccess, SetCustomMiningJobError> {
+        let server = JdServer::new(test_config(), Arc::new(PayoutTracker::default()));
+        let prev_hash = [0xaa; 32];
+        let coinbase_tx = minimal_v5_tx_with_script(&[0x51, 0x24]);
+        let chain_history_root = [0x42; 32];
+        let txid = [0x33; 32];
+        server
+            .set_current_template(CurrentTemplateContext {
+                version: 5,
+                prev_hash,
+                block_commitments: [0xcc; 32],
+                bits: 0x1d00ffff,
+                time: 1700000000,
+                txids: vec![txid],
+                tx_auth_leaves,
+                coinbase_tx_len: coinbase_tx.len(),
+                chain_history_root,
+                consensus_branch_id: 0xc8e7_1055,
+            })
+            .await;
+        let token = server
+            .handle_allocate_token(1, "test-miner", JobDeclarationMode::CoinbaseOnly)
+            .unwrap();
+        let block_commitments = recompute_coinbase_only_block_commitments(
+            &coinbase_tx,
+            chain_history_root,
+            declared_leaves,
+        )
+        .unwrap();
+        server
+            .handle_declare_job(SetCustomMiningJob {
+                channel_id: 1,
+                request_id: 10,
+                mining_job_token: token.mining_job_token,
+                version: 5,
+                prev_hash,
+                merkle_root: TemplateValidator::compute_merkle_root(&coinbase_tx, &[txid]).unwrap(),
+                block_commitments,
+                coinbase_tx,
+                time: 1700000000,
+                bits: 0x1d00ffff,
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn test_declare_job_commitments_cover_template_transactions() {
+        let leaf = [0x77; 32];
+        assert!(
+            declare_against_one_tx_template(Ok(vec![leaf]), &[leaf])
+                .await
+                .is_ok()
+        );
+        // A declaration that commits to the coinbase alone does not match the
+        // block it would submit, which also carries the template transaction.
+        assert!(
+            declare_against_one_tx_template(Ok(vec![leaf]), &[])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_declare_job_refused_without_template_auth_leaves() {
+        let error = declare_against_one_tx_template(Err("bad template tx".into()), &[[0x77; 32]])
+            .await
+            .unwrap_err();
+        assert!(
+            error.error_message.contains("no transaction auth digests"),
+            "{}",
+            error.error_message
+        );
+
+        let error = declare_against_one_tx_template(Ok(vec![]), &[])
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .error_message
+                .contains("0 transaction auth digests for 1 txids"),
+            "{}",
+            error.error_message
+        );
+    }
+
     #[tokio::test]
     async fn test_declare_job_rejects_tampered_block_commitments() {
         let config = test_config();
@@ -2494,7 +2636,8 @@ mod tests {
         let chain_history_root = [0x42; 32];
         let consensus_branch_id = 0xc8e7_1055;
         let mut declared_block_commitments =
-            recompute_coinbase_only_block_commitments(&coinbase_tx, chain_history_root).unwrap();
+            recompute_coinbase_only_block_commitments(&coinbase_tx, chain_history_root, &[])
+                .unwrap();
         declared_block_commitments[0] ^= 0x01;
 
         server
@@ -2505,6 +2648,7 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
+                tx_auth_leaves: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
                 chain_history_root,
                 consensus_branch_id,
@@ -3254,6 +3398,7 @@ mod tests {
                         bits: 0x1d00ffff,
                         time: 1700000000,
                         txids: vec![],
+                        tx_auth_leaves: Ok(vec![]),
                         coinbase_tx_len: 100,
                     })
                     .await;
@@ -3422,6 +3567,7 @@ mod tests {
         let commitments = recompute_coinbase_only_block_commitments(
             &zebra_v5_coinbase(),
             literal("b5e0475805444c7faa715e13423ade144f20f3a35a9a10db5f1abd6ea60f4794"),
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -3435,7 +3581,7 @@ mod tests {
         let coinbase = zakura_v7_vector(4);
         let chain_history_root = [0x42; 32];
         let commitments =
-            recompute_coinbase_only_block_commitments(&coinbase, chain_history_root).unwrap();
+            recompute_coinbase_only_block_commitments(&coinbase, chain_history_root, &[]).unwrap();
         let leaf = zcash_coinbase::versioned::auth_data_leaf(&coinbase).unwrap();
         assert_eq!(
             commitments,
