@@ -7,6 +7,12 @@ criteria = "safe-to-deploy"
 delta = "1.2.2 -> 1.2.3"
 notes = "Reviewed the Serializer::for_suffix change and package metadata. An oversized start position is clamped to the target length. Valid positions retain their previous behavior."
 
+[[audits.pin-project-lite]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.16 -> 0.2.19"
+notes = "Reviewed the macro changes for PinnedDrop, project_replace, Unpin, and Drop checks on unsized types. The compile-fail checks covered six invalid uses rejected by 0.2.19."
+
 [[audits.url]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
