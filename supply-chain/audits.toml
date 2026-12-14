@@ -1,11 +1,23 @@
 
 # cargo-vet audits file
 
+[[audits.bindgen]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.73.1 -> 0.73.2"
+notes = "AI-assisted review of bitfield and struct layout code generation changes. Tested on x86_64 Linux with libclang 18. Crabgrind bindings matched across versions. One upstream test remained unrun because the clang executable was unavailable."
+
 [[audits.form_urlencoded]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
 delta = "1.2.2 -> 1.2.3"
 notes = "Reviewed the Serializer::for_suffix change and package metadata. An oversized start position is clamped to the target length. Valid positions retain their previous behavior."
+
+[[audits.libcrux-macros]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.3 -> 0.0.4"
+notes = "AI-assisted review found unchanged macro source and a syn dependency upgrade. Macro expansions for the tested libcrux-ml-dsa usage matched with the dependency versions locked by this project."
 
 [[audits.num-bigint]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
