@@ -468,8 +468,9 @@ The ingress does not emit validated blocks or canonical chain tips.
 
 ## Zakura native source (experimental)
 
-An optional second block source takes block announcements from Zakura native
-P2P peers and hands the bodies to the same relay bridge as the legacy peers. It
+An optional second block source takes new-tip announcements from Zakura native
+P2P peers (Zakura 1.9.2 and later, including the NU8 release 1.10.0) and hands
+the bodies to the same relay bridge as the legacy peers. It
 sits behind the `zakura-native` Cargo feature, which is off by default and needs
 Rust 1.97 or newer; it was verified on 1.98.1. The Docker images build with Rust
 1.91 and do not include it.
@@ -505,19 +506,27 @@ An enabled source is a required part of the daemon:
 - When the legacy peers end, the daemon exits as before and stops the native
   source on the way; that stop is not reported as a native failure.
 
-`zakura-network` 15.0.0 does not fail the start on every problem: an identity
-directory it cannot read or write gives a warning and a new node key on each
-start, not an error.
+An identity directory that cannot hold the node key fails the start; the source
+does not fall back to a new key on each start.
 
 ### How it behaves
 
-- It is a native endpoint with no chain state. It dials the bootstrap peers, but
-  its discovery may also dial peers it learns of, and any native peer may connect
-  to it. Every connected peer can announce blocks to it.
-- A body is requested from the announcing peer first. `zakura-network` then
-  tries up to two other connected peers. The body arrives decoded and is
-  re-serialized before it is forwarded, so the bytes are the canonical encoding,
-  not necessarily the bytes the peer sent.
+- It is a native endpoint with no chain state and no discovery. It runs only
+  Zakura's block-sync stream (stream 6), as a client, and dials and redials only
+  the bootstrap peers; any native peer may still connect to it.
+- Zakura 1.9.2 removed legacy gossip, so blocks are no longer announced by hash.
+  A Zakura node sends each block-sync peer a `Status` with the highest block it
+  can serve when the session opens and within about a second of each new tip.
+  The source takes a `Status` that raises a peer's tip, the first one on a
+  session included, as an announcement of that hash at that height.
+- The body is requested from the announcing peer only, with one `GetBlocks` for
+  that height, and must hash to the announced hash. Other peers are not asked;
+  their own announcements of the tip lead to their own fetches. The bytes
+  forwarded are the bytes the peer sent, once they decode to the announced block.
+- The source sends no `Status` of its own, so Zakura nodes never ask it for
+  blocks; a `GetBlocks` that comes anyway is answered `RangeUnavailable`. A peer
+  that sends an undecodable frame, a block nobody asked for or the end of a range
+  nobody asked for is disconnected.
 - The forward takes the legacy path: the same body checks, parse permits and
   dedup state. Events name the peer `zakura-native`; their `hash` and
   `consensus_hash` fields mean what they mean for legacy blocks.
@@ -525,12 +534,6 @@ start, not an error.
   fetched or forwarded, when the block was delivered recently (below), or when
   its peer already has a block in progress. A failed fetch or forward frees the
   hash and the peer for the next announcement.
-- Every block announcement is answered with an error, on purpose, whatever its
-  source. After a successful answer, `zakura-network` 15.0.0 would mark the hash
-  seen for ten minutes, dropping later announcements of it from every peer, and
-  would pass the announcement on to other peers although this source cannot
-  serve the block. The error causes neither, and costs no penalty or disconnect;
-  Zakura logs it at debug level. This relies on the pinned 15.0.0 behaviour.
 
 ### Bounds
 
@@ -542,11 +545,11 @@ With `N` = `SOVRIGHT_P2P_ZAKURA_MAX_CONCURRENT_FETCHES`:
 | Blocks in progress per peer | 1 | The fetcher, before it waits for anything; a busy peer's announcement is skipped at once |
 | Body requests at once | `N` | Fetch permits, held only while the request runs |
 | Bodies held at once | `2 × N` | Body slots, taken before the request and given back when the forwarder is done with the body. They cover bodies being fetched, fetched bodies waiting in the channel and the one being forwarded. A cancelled or failed fetch or forward gives its slot back |
-| Size of one held body | 2,000,000 bytes | Checked after the fetch, on the re-serialized bytes. A larger body is dropped as a failed fetch |
+| Size of one held body | 2,000,000 bytes | Checked after the fetch, on the bytes the peer sent. A larger body is dropped as a failed fetch. Stream 6 itself caps a frame at 3 MiB |
 
-The size check runs after Zakura has decoded the block and the source has
-re-serialized it, so those two copies exist briefly before it; the bridge also
-copies a body while preparing it. The table bounds the bodies the source holds,
+The size check runs after the source has copied the bytes out of the frame and
+decoded the block to check its hash, so those copies exist briefly before it;
+the bridge also copies a body while preparing it. The table bounds the bodies the source holds,
 not the process's total memory.
 
 When every body slot or fetch permit is taken, the fetcher waits and the
@@ -575,9 +578,10 @@ bypassed body as `deduplicated`.
 
 - **Repeated fetches.** A block announced again after its 30 seconds, or after
   the bridge dropped its record, is fetched again in full. So is a block no
-  forward recorded, such as one whose forward failed. An announcing peer that
-  answers missing makes `zakura-network` ask up to two other peers each time;
-  one peer at a time limits how fast one peer can do this, not how often.
+  forward recorded, such as one whose forward failed. Since a peer announces
+  only a raised tip, one peer can make the source fetch at most once per new
+  tip height it claims; one block at a time per peer limits how fast, not how
+  often.
 - **Head-of-line.** The forwarder handles one body at a time. A body waiting
   behind a legacy copy of the same block, or behind the bridge's one P2P parse
   permit, holds back the next one.
@@ -587,13 +591,14 @@ bypassed body as `deduplicated`.
   and none can start, the daemon exits with an error as before, even while the
   native source still works.
 - **Shutdown.** The daemon stops the fetcher and the forwarder, waits for them,
-  and calls `ZakuraEndpoint::shutdown`. That stops the dial and discovery loops,
-  closes the native connections and stops accepting new ones. Tasks that
-  `zakura-network` spawns detached, such as the gossip worker and the per-session
-  readers, are not awaited; they end with their connections or when the process
-  exits. A start still in progress is aborted.
+  and calls `ZakuraEndpoint::shutdown`. That stops the dials, closes the native
+  connections and stops accepting new ones. The per-session readers are not
+  awaited; they end with their sessions or when the process exits. A start still
+  in progress is aborted.
 - **Endpoint internals.** Only the fetcher and the forwarder are watched. The
   endpoint's own tasks give no signal if they stop.
-- **Compatibility.** Tested only on loopback, against fake native peers built
-  on the published `zakura-network` endpoint. Compatibility with a stock
-  `zakurad` node has not been tested.
+- **Compatibility.** Tested on loopback only: against fake native peers on the
+  published `zakura-network` 20.1.0 transport, and against that crate's own
+  header-sync and block-sync reactors (its test kit), which is the stream-6
+  server a Zakura 1.10.0 node runs. It has not been run against a live
+  `zakurad` node.
