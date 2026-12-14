@@ -122,9 +122,7 @@ impl MockZebra {
         // Hand-build the getblocktemplate JSON so we control target/bits and
         // can deliberately diverge the pool/JDC template coinbases. The field
         // names match `GetBlockTemplateResponse`'s serde contract.
-        let coinbase_hex = hex::encode(minimal_v5_coinbase_with_output_script(
-            coinbase_output_script,
-        ));
+        let coinbase_hex = hex::encode(v5_coinbase_with_output_script(coinbase_output_script));
         let block_commitments_hash = hex::encode([block_commitments_byte; 32]);
 
         let value = serde_json::json!({
@@ -271,37 +269,28 @@ impl MockZebra {
     }
 }
 
-/// Consensus branch ID the mock zebras report in `getblockchaininfo`
-/// (`consensus.nextblock`, NU6). A v5 coinbase carries it in its header.
-const MOCK_CONSENSUS_BRANCH_ID: u32 = 0xc8e7_1055;
-
-/// A v5 coinbase in the ZIP 225 layout: header with `fOverwintered` set,
-/// `nVersionGroupId`, `nConsensusBranchId`, `nLockTime` and `nExpiryHeight`
-/// before the transparent bundle, then empty Sapling and Orchard bundles.
-/// One null-prevout input and one 50 ZEC output paying `output_script`.
-/// Synthetic: the scriptSig carries no height and the expiry height is 0, so it
-/// is well-formed but not consensus-valid; the mock zebras accept any block.
-fn minimal_v5_coinbase_with_output_script(output_script: &[u8]) -> Vec<u8> {
-    let mut tx = Vec::new();
-    tx.extend_from_slice(&0x8000_0005u32.to_le_bytes()); // header: fOverwintered | version 5
-    tx.extend_from_slice(&0x26a7_270au32.to_le_bytes()); // nVersionGroupId (v5)
-    tx.extend_from_slice(&MOCK_CONSENSUS_BRANCH_ID.to_le_bytes()); // nConsensusBranchId
-    tx.extend_from_slice(&0u32.to_le_bytes()); // nLockTime
-    tx.extend_from_slice(&0u32.to_le_bytes()); // nExpiryHeight
-    tx.push(0x01); // vin count
-    tx.extend_from_slice(&[0u8; 32]); // prevout hash
-    tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // prevout index
-    tx.push(0x01); // scriptSig length
-    tx.push(0x00); // scriptSig
-    tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // sequence
-    tx.push(0x01); // vout count
-    tx.extend_from_slice(&50_0000_0000u64.to_le_bytes()); // value
-    zcash_pool_common::write_compact_size(output_script.len() as u64, &mut tx);
-    tx.extend_from_slice(output_script);
-    tx.push(0x00); // nSpendsSapling
-    tx.push(0x00); // nOutputsSapling
-    tx.push(0x00); // nActionsOrchard
-    tx
+/// Zebra v6.2.0's mainnet template coinbase, a real overwintered v5
+/// transaction, with its transparent outputs folded into one output that pays
+/// `output_script` the same total. The JD client and server read v5 and later
+/// coinbases with `zcash_primitives`, so the fixture has to be a real one.
+fn v5_coinbase_with_output_script(output_script: &[u8]) -> Vec<u8> {
+    let snapshot: serde_json::Value = serde_json::from_str(include_str!(
+        "../../zcash-template-provider/tests/fixtures/zebra-6.2.0-getblocktemplate-mainnet_10.json"
+    ))
+    .expect("Zebra template fixture parses");
+    let coinbase = hex::decode(snapshot["coinbasetxn"]["data"].as_str().unwrap())
+        .expect("Zebra coinbase is hex");
+    let parsed = zcash_coinbase::tx_parse::parse_transaction(&coinbase)
+        .expect("Zebra coinbase is a v5 transaction");
+    let total = parsed.outputs.iter().map(|o| o.value).sum::<u64>();
+    zcash_coinbase::versioned::with_transparent_outputs(
+        &coinbase,
+        &[zcash_coinbase::tx_parse::TxOut {
+            value: total,
+            script_pubkey: output_script.to_vec(),
+        }],
+    )
+    .expect("one output with the same total rebuilds")
 }
 
 /// Find the end of the HTTP headers and the Content-Length. Returns

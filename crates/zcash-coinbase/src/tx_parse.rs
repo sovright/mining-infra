@@ -1,25 +1,7 @@
 //! Zcash transaction parsing for coinbase transactions.
 //!
-//! Reads the transparent part of v4, v5 (ZIP 225) and v6 (ZIP 230) transactions
-//! and records where input 0's scriptSig and the output list sit in the raw
-//! bytes, so callers can splice them without reserializing the rest.
-//!
-//! v7 (ZIP 248, NU8) transactions are read with `zcash_primitives` instead. A v7
-//! transaction is a map of bundles, each with its own length, and a v7 coinbase
-//! has no inputs: its height and miner-chosen bytes sit in a coinbase bundle. So a
-//! v7 transaction has no scriptSig or output span to splice, and
-//! [`ParsedTx::v7`] carries what the coinbase bundle and the post-quantum
-//! transparent fields hold. [`crate::builder`] edits a v7 coinbase through the
-//! `zcash_primitives` byte layer.
-//!
-//! The two layouts differ in field order:
-//!
-//! - v4: header, version group, inputs, outputs, lock_time, expiry, shielded data.
-//! - v5/v6: header, version group, consensus branch, lock_time, expiry, inputs,
-//!   outputs, shielded data.
-//!
-//! This is not a validator. Shielded data is not parsed; use
-//! [`crate::digest`] (zcash_primitives) for txids and auth digests.
+//! v4 (Sapling) transactions are read here byte by byte. v5, v6 and v7 go
+//! through [`crate::versioned`], which uses `zcash_primitives`.
 
 use byteorder::{LittleEndian, ReadBytesExt};
 use std::io::Cursor;
@@ -33,12 +15,8 @@ pub enum ParseError {
     UnsupportedVersion(u32),
     #[error("invalid compact size at offset {0}")]
     InvalidCompactSize(usize),
-    #[error("v{0} transaction without the overwinter flag")]
-    MissingOverwinterFlag(u32),
-    #[error("v7 transaction does not parse: {0}")]
-    V7(String),
-    #[error("{0} bytes follow the v7 transaction")]
-    V7TrailingBytes(usize),
+    #[error("malformed transaction: {0}")]
+    Malformed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -65,39 +43,8 @@ pub struct ParsedTx {
     pub lock_time: u32,
     pub expiry_height: Option<u32>,
     pub raw: Vec<u8>,
-    /// Byte offset of whatever follows the transparent fields: v4 shielded data
-    /// after the expiry height, or v5/v6 shielded bundles after the outputs.
+    /// Byte offset where trailing data (Sapling, JoinSplit) begins in the raw tx.
     pub trailing_data_offset: Option<usize>,
-    /// The consensus branch ID that v5 and later transactions carry.
-    pub consensus_branch_id: Option<u32>,
-    /// `[start, end)` of input 0's scriptSig, including its CompactSize length.
-    pub input0_script_span: Option<(usize, usize)>,
-    /// `[start, end)` of the outputs, from the output count to the last output.
-    /// `None` for v7, whose outputs sit inside a length-prefixed bundle.
-    pub outputs_span: Option<(usize, usize)>,
-    /// What only a v7 transaction carries. `None` for v4, v5 and v6.
-    pub v7: Option<V7Fields>,
-}
-
-/// The parts of a v7 (ZIP 248) transaction that the v4-v6 fields cannot hold.
-#[derive(Debug, Clone)]
-pub struct V7Fields {
-    /// The coinbase bundle, present exactly when the transaction is a coinbase.
-    pub coinbase: Option<V7Coinbase>,
-    /// Post-quantum transparent inputs. They are not in [`ParsedTx::inputs`].
-    pub pq_input_count: usize,
-    /// Values of the post-quantum transparent outputs. They are not in
-    /// [`ParsedTx::outputs`], which holds only legacy (script) outputs.
-    pub pq_output_values: Vec<u64>,
-}
-
-/// A v7 coinbase bundle's height and miner-chosen bytes.
-#[derive(Debug, Clone)]
-pub struct V7Coinbase {
-    /// The block height, a field of its own (no height push).
-    pub block_height: u32,
-    /// `coinbaseData`: the bytes a miner chooses (ZIP 248).
-    pub coinbase_data: Vec<u8>,
 }
 
 /// Read a Bitcoin-style compact size integer from `data` at `*cursor`.
@@ -161,18 +108,14 @@ pub fn push_compact_size(buf: &mut Vec<u8>, n: u64) {
 
 /// Read exactly `n` bytes from `data` starting at `*cursor`.
 fn read_bytes(data: &[u8], cursor: &mut usize, n: usize) -> Result<Vec<u8>, ParseError> {
-    // `n` can come from a peer-supplied CompactSize, so the end must not wrap.
-    let end = match cursor.checked_add(n) {
-        Some(end) if end <= data.len() => end,
-        _ => {
-            return Err(ParseError::TooShort {
-                need: cursor.saturating_add(n),
-                have: data.len(),
-            });
-        }
-    };
-    let result = data[*cursor..end].to_vec();
-    *cursor = end;
+    if *cursor + n > data.len() {
+        return Err(ParseError::TooShort {
+            need: *cursor + n,
+            have: data.len(),
+        });
+    }
+    let result = data[*cursor..*cursor + n].to_vec();
+    *cursor += n;
     Ok(result)
 }
 
@@ -190,8 +133,11 @@ fn read_u64_le(data: &[u8], cursor: &mut usize) -> Result<u64, ParseError> {
     Ok(rdr.read_u64::<LittleEndian>().unwrap())
 }
 
-/// Parse the transparent part of a v4, v5 or v6 transaction, or a whole v7
-/// transaction.
+/// Parse a Zcash v4, v5, v6 or v7 transaction from raw bytes.
+///
+/// This parses the transparent portion of the transaction (version, version_group_id,
+/// inputs, outputs, lock_time, expiry_height) and records the offset where trailing
+/// shielded data begins.
 pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
     if data.len() < 4 {
         return Err(ParseError::TooShort {
@@ -207,13 +153,25 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
     let is_overwinter_plus = (header >> 31) == 1;
     let version = header & 0x7fff_ffff;
 
-    let v5_layout = match version {
-        4 => false,
-        5 | 6 if is_overwinter_plus => true,
-        7 if is_overwinter_plus => return parse_v7(data),
-        5..=7 => return Err(ParseError::MissingOverwinterFlag(version)),
-        _ => return Err(ParseError::UnsupportedVersion(version)),
-    };
+    if is_overwinter_plus && crate::versioned::is_versioned(version) {
+        let parts = crate::versioned::parsed_parts(data)?;
+        return Ok(ParsedTx {
+            version,
+            is_overwinter_plus,
+            version_group_id: Some(parts.version_group_id),
+            inputs: parts.inputs,
+            outputs: parts.outputs,
+            lock_time: parts.lock_time,
+            expiry_height: Some(parts.expiry_height),
+            raw: data.to_vec(),
+            // The shielded and coinbase bundles of v5 and later do not follow
+            // the transparent part; nothing here edits them by offset.
+            trailing_data_offset: None,
+        });
+    }
+    if version != 4 {
+        return Err(ParseError::UnsupportedVersion(version));
+    }
 
     // Version group ID (overwinter+)
     let version_group_id = if is_overwinter_plus {
@@ -222,33 +180,18 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
         None
     };
 
-    let mut consensus_branch_id = None;
-    let mut lock_time = 0;
-    let mut expiry_height = None;
-    if v5_layout {
-        consensus_branch_id = Some(read_u32_le(data, &mut cursor)?);
-        lock_time = read_u32_le(data, &mut cursor)?;
-        expiry_height = Some(read_u32_le(data, &mut cursor)?);
-    }
-
     // Inputs
     let input_count = read_compact_size(data, &mut cursor)? as usize;
-    // Each input is at least 41 bytes; never trust the count for allocation.
-    let mut inputs = Vec::with_capacity(input_count.min(data.len() / 41));
-    let mut input0_script_span = None;
-    for i in 0..input_count {
+    let mut inputs = Vec::with_capacity(input_count);
+    for _ in 0..input_count {
         let hash_bytes = read_bytes(data, &mut cursor, 32)?;
         let mut prevout_hash = [0u8; 32];
         prevout_hash.copy_from_slice(&hash_bytes);
 
         let prevout_index = read_u32_le(data, &mut cursor)?;
 
-        let script_start = cursor;
         let script_len = read_compact_size(data, &mut cursor)? as usize;
         let script_sig = read_bytes(data, &mut cursor, script_len)?;
-        if i == 0 {
-            input0_script_span = Some((script_start, cursor));
-        }
 
         let sequence = read_u32_le(data, &mut cursor)?;
 
@@ -261,10 +204,8 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
     }
 
     // Outputs
-    let outputs_start = cursor;
     let output_count = read_compact_size(data, &mut cursor)? as usize;
-    // Each output is at least 9 bytes.
-    let mut outputs = Vec::with_capacity(output_count.min(data.len() / 9));
+    let mut outputs = Vec::with_capacity(output_count);
     for _ in 0..output_count {
         let value = read_u64_le(data, &mut cursor)?;
 
@@ -276,14 +217,16 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
             script_pubkey,
         });
     }
-    let outputs_span = Some((outputs_start, cursor));
 
-    if !v5_layout {
-        lock_time = read_u32_le(data, &mut cursor)?;
-        if is_overwinter_plus {
-            expiry_height = Some(read_u32_le(data, &mut cursor)?);
-        }
-    }
+    // Lock time
+    let lock_time = read_u32_le(data, &mut cursor)?;
+
+    // Expiry height (overwinter+)
+    let expiry_height = if is_overwinter_plus {
+        Some(read_u32_le(data, &mut cursor)?)
+    } else {
+        None
+    };
 
     let trailing_data_offset = if cursor < data.len() {
         Some(cursor)
@@ -301,84 +244,6 @@ pub fn parse_transaction(data: &[u8]) -> Result<ParsedTx, ParseError> {
         expiry_height,
         raw: data.to_vec(),
         trailing_data_offset,
-        consensus_branch_id,
-        input0_script_span,
-        outputs_span,
-        v7: None,
-    })
-}
-
-/// Reads a whole v7 transaction with `zcash_primitives`, refusing trailing bytes.
-fn parse_v7(data: &[u8]) -> Result<ParsedTx, ParseError> {
-    use zcash_primitives::transaction::Transaction;
-
-    let mut cursor = Cursor::new(data);
-    // v7 carries its own consensus branch; the hint is not used for it.
-    let tx = Transaction::read(&mut cursor, zcash_protocol::consensus::BranchId::Nu8)
-        .map_err(|e| ParseError::V7(e.to_string()))?;
-    let trailing = data.len() - cursor.position() as usize;
-    if trailing != 0 {
-        return Err(ParseError::V7TrailingBytes(trailing));
-    }
-
-    // The header is the version word and the version group id.
-    let version_group_id = u32::from_le_bytes(
-        data[4..8]
-            .try_into()
-            .expect("a parsed v7 transaction has a version group id"),
-    );
-
-    let (mut inputs, mut outputs, mut pq_input_count, mut pq_output_values) =
-        (Vec::new(), Vec::new(), 0, Vec::new());
-    if let Some(bundle) = tx.transparent_bundle() {
-        inputs = bundle
-            .vin()
-            .iter()
-            .map(|input| TxIn {
-                prevout_hash: *input.prevout().hash(),
-                prevout_index: input.prevout().n(),
-                script_sig: input.script_sig().0.0.clone(),
-                sequence: input.sequence(),
-            })
-            .collect();
-        outputs = bundle
-            .vout()
-            .iter()
-            .map(|output| TxOut {
-                value: u64::from(output.value()),
-                script_pubkey: output.script_pubkey().0.0.clone(),
-            })
-            .collect();
-        pq_input_count = bundle.pq_inputs().len();
-        pq_output_values = bundle
-            .pq_outputs()
-            .iter()
-            .map(|output| u64::from(output.value()))
-            .collect();
-    }
-    let coinbase = tx.coinbase_bundle().map(|bundle| V7Coinbase {
-        block_height: u32::from(bundle.block_height()),
-        coinbase_data: bundle.coinbase_data().to_vec(),
-    });
-
-    Ok(ParsedTx {
-        version: 7,
-        is_overwinter_plus: true,
-        version_group_id: Some(version_group_id),
-        inputs,
-        outputs,
-        lock_time: tx.lock_time(),
-        expiry_height: Some(u32::from(tx.expiry_height())),
-        raw: data.to_vec(),
-        trailing_data_offset: None,
-        consensus_branch_id: Some(u32::from(tx.consensus_branch_id())),
-        input0_script_span: None,
-        outputs_span: None,
-        v7: Some(V7Fields {
-            coinbase,
-            pq_input_count,
-            pq_output_values,
-        }),
     })
 }
 

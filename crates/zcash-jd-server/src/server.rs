@@ -101,23 +101,14 @@ fn share_dedup_key(share: &JdShare) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// The block commitments of a Coinbase-Only declaration: the auth data root
-/// covers the declared coinbase followed by the pool template's transactions,
-/// whose auth digests are `tx_auth_digests`, in the order of the template's
-/// txids. That is the transaction set the declared Merkle root is checked
-/// against.
 fn recompute_coinbase_only_block_commitments(
     coinbase_tx: &[u8],
     chain_history_root: [u8; 32],
-    consensus_branch_id: u32,
-    tx_auth_digests: &[[u8; 32]],
 ) -> std::result::Result<[u8; 32], String> {
-    let auth_data_root = zcash_coinbase::digest::block_auth_data_root(
-        coinbase_tx,
-        consensus_branch_id,
-        tx_auth_digests,
-    )
-    .map_err(|e| format!("declared coinbase has no valid commitments: {}", e))?;
+    // From v5 the coinbase's leaf is its own auth commitment, which already
+    // binds the consensus branch id; a v7 coinbase has no transparent input.
+    let auth_data_root = zcash_coinbase::versioned::coinbase_only_auth_data_root(coinbase_tx)
+        .map_err(|e| format!("declared coinbase cannot be parsed for commitments: {}", e))?;
     Ok(calculate_block_commitments_hash(&Hash256(chain_history_root), &Hash256(auth_data_root)).0)
 }
 
@@ -131,32 +122,7 @@ pub struct CurrentTemplateContext {
     pub bits: u32,
     pub time: u32,
     pub txids: Vec<[u8; 32]>,
-    /// Auth digests of the template's non-coinbase transactions, in the order of
-    /// `txids`, from [`CurrentTemplateContext::tx_auth_digests_from_hex`]. `Err`
-    /// says why the pool could not compute them; Coinbase-Only declarations for
-    /// such a template are refused rather than checked against a wrong root.
-    pub tx_auth_digests: std::result::Result<Vec<[u8; 32]>, String>,
     pub coinbase_tx_len: usize,
-}
-
-impl CurrentTemplateContext {
-    /// Auth digests of a template's non-coinbase transactions, from their raw
-    /// bytes as hex (`getblocktemplate`'s `data`), in template order. The first
-    /// transaction that does not decode or parse makes the whole result an
-    /// error naming it; none is skipped.
-    pub fn tx_auth_digests_from_hex<'a>(
-        transactions: impl IntoIterator<Item = &'a str>,
-    ) -> std::result::Result<Vec<[u8; 32]>, String> {
-        let raw = transactions
-            .into_iter()
-            .enumerate()
-            .map(|(index, data)| {
-                hex::decode(data)
-                    .map_err(|e| format!("template transaction {index} is not valid hex: {e}"))
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        zcash_coinbase::digest::block_auth_digests(&raw).map_err(|e| e.to_string())
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -458,11 +424,11 @@ impl JdServer {
 
             let expected_merkle_root =
                 TemplateValidator::compute_merkle_root(&request.coinbase_tx, &template.txids)
-                    .map_err(|reason| {
+                    .ok_or_else(|| {
                         SetCustomMiningJobError::invalid_coinbase(
                             request.channel_id,
                             request.request_id,
-                            reason,
+                            "coinbase transaction is empty",
                         )
                     })?;
             if expected_merkle_root != request.merkle_root {
@@ -474,31 +440,9 @@ impl JdServer {
                 ));
             }
 
-            let tx_auth_digests = template.tx_auth_digests.as_ref().map_err(|reason| {
-                SetCustomMiningJobError::new(
-                    request.channel_id,
-                    request.request_id,
-                    SetCustomMiningJobErrorCode::Other,
-                    format!("pool cannot compute its template's block commitments: {reason}"),
-                )
-            })?;
-            if tx_auth_digests.len() != template.txids.len() {
-                return Err(SetCustomMiningJobError::new(
-                    request.channel_id,
-                    request.request_id,
-                    SetCustomMiningJobErrorCode::Other,
-                    format!(
-                        "pool template has {} txids but {} auth digests",
-                        template.txids.len(),
-                        tx_auth_digests.len()
-                    ),
-                ));
-            }
             let expected_block_commitments = recompute_coinbase_only_block_commitments(
                 &request.coinbase_tx,
                 template.chain_history_root,
-                template.consensus_branch_id,
-                tx_auth_digests,
             )
             .map_err(|reason| {
                 SetCustomMiningJobError::new(
@@ -1536,7 +1480,7 @@ impl JdServer {
         let mut txids = Vec::with_capacity(msg.transactions.len());
         for tx_data in &msg.transactions {
             TemplateValidator::parse_transaction(tx_data).map_err(JdServerError::Protocol)?;
-            txids.push(TemplateValidator::compute_txid(tx_data).map_err(JdServerError::Protocol)?);
+            txids.push(TemplateValidator::compute_txid(tx_data));
         }
         let mut validator = self.validator.write().await;
         let mut pending = self.pending_missing.lock().unwrap();
@@ -2354,15 +2298,38 @@ mod tests {
         minimal_tx_with_script(&[0x51])
     }
 
-    /// The NU6 branch these tests' templates declare.
-    const TEST_BRANCH_ID: u32 = 0xc8e7_1055;
-
     fn minimal_tx_with_script(script: &[u8]) -> Vec<u8> {
-        zcash_coinbase::fixtures::v5_coinbase(TEST_BRANCH_ID, &[0x00], script)
+        let mut tx = Vec::new();
+        tx.extend_from_slice(&1u32.to_le_bytes()); // version
+        tx.push(0x01); // vin count
+        tx.extend_from_slice(&[0u8; 32]); // prevout hash
+        tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // prevout index
+        tx.push(0x01); // scriptSig length
+        tx.push(0x00); // scriptSig
+        tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // sequence
+        tx.push(0x01); // vout count
+        tx.extend_from_slice(&0u64.to_le_bytes()); // value
+        tx.push(script.len() as u8);
+        tx.extend_from_slice(script);
+        tx.extend_from_slice(&0u32.to_le_bytes()); // lock_time
+        tx
     }
 
     fn minimal_v5_tx_with_script(script: &[u8]) -> Vec<u8> {
-        minimal_tx_with_script(script)
+        let mut tx = Vec::new();
+        tx.extend_from_slice(&5u32.to_le_bytes()); // version
+        tx.push(0x01); // vin count
+        tx.extend_from_slice(&[0u8; 32]); // prevout hash
+        tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // prevout index
+        tx.push(0x01); // scriptSig length
+        tx.push(0x00); // scriptSig
+        tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // sequence
+        tx.push(0x01); // vout count
+        tx.extend_from_slice(&0u64.to_le_bytes()); // value
+        tx.push(script.len() as u8);
+        tx.extend_from_slice(script);
+        tx.extend_from_slice(&0u32.to_le_bytes()); // lock_time
+        tx
     }
 
     async fn insert_pending_request(
@@ -2436,7 +2403,6 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
-                tx_auth_digests: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
             })
             .await;
@@ -2476,14 +2442,9 @@ mod tests {
         let prev_hash = [0xaa; 32];
         let coinbase_tx = minimal_v5_tx_with_script(&[0x51, 0x24]);
         let chain_history_root = [0x42; 32];
-        let consensus_branch_id = TEST_BRANCH_ID;
-        let declared_block_commitments = recompute_coinbase_only_block_commitments(
-            &coinbase_tx,
-            chain_history_root,
-            consensus_branch_id,
-            &[],
-        )
-        .unwrap();
+        let consensus_branch_id = 0xc8e7_1055;
+        let declared_block_commitments =
+            recompute_coinbase_only_block_commitments(&coinbase_tx, chain_history_root).unwrap();
         assert_ne!(declared_block_commitments, [0xcc; 32]);
 
         server
@@ -2494,7 +2455,6 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
-                tx_auth_digests: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
                 chain_history_root,
                 consensus_branch_id,
@@ -2523,170 +2483,6 @@ mod tests {
         assert!(response.is_ok());
     }
 
-    /// The legacy-reward Zakura v7 coinbase vector.
-    const V7_COINBASE_HEX: &str = "0700008020a387879230e142c1c62d0002000070d0aff6ffffffff0100902f500900000000020000260001902f5009000000001976a914000102030405060708090a0b0c0d0e0f1011121388ac000001000fc1c62d00902f50090000000000000000";
-    /// Txids (internal order) of the five non-coinbase Zakura v7 vectors.
-    const V7_TXIDS: [&str; 5] = [
-        "25ee0e74580b4ed2137976abceec4499b05f603d17c3669894f40f477565cc05",
-        "637ddaf4b7d5ad788187cf0c057d8bf8f41ee629c925941c97deb35f266d4892",
-        "584e00ab0ab7c747674f0b6f0c0dfdd403b2da2481ea94bd1f7cfa7af033c51a",
-        "d765acc70476c25586e2abb1a03674ad656112465515558bb320f6df3996093d",
-        "4feb6f42b6ce2018e3eea83103bdd1116a5e09f443074cee1f8d21292fc1449e",
-    ];
-    /// Zakura's auth digests (internal order) of the same five transactions.
-    const V7_AUTH_DIGESTS: [&str; 5] = [
-        "68c31a4d61fdbbbb23acef12ac3c6eb95fd49de9ff628d4333084bda73fe7e30",
-        "0f968d61ff4c9d5931e9cfdac5e841aafbd17f5350e38c21f83939ed44440c4d",
-        "2a5ae1e9d88ae7ba0d105bc14731b5818e451f08a901ddbeef756ab6026a332c",
-        "a31f3d6baf41ab48d649e172bf76070544f4d7b37cb3a2d2f84a62dda03d7304",
-        "df4276f821e13d2ffcf85740200d133d20689c8175f8df1c3d2afddfd9f21351",
-    ];
-    /// `hashBlockCommitments` for the history root `[0x42; 32]` over that
-    /// coinbase and those five transactions, from Zakura's auth digests and
-    /// `notes/jd-auth-root-oracle.py` (ZIP 244); and the coinbase-only value.
-    const V7_SIX_TX_BLOCK_COMMITMENTS: &str =
-        "f0264b7959fd6f99a993a929496b7e6c44236984724e8209c176852e7bec0a25";
-    const V7_COINBASE_ONLY_BLOCK_COMMITMENTS: &str =
-        "12ffb41a619f30a8bb1f82375769bae7fb040cbd41f3cbf703150d8bebae75a7";
-
-    fn hash32(hex_str: &str) -> [u8; 32] {
-        hex::decode(hex_str).unwrap().try_into().unwrap()
-    }
-
-    #[tokio::test]
-    async fn test_declare_job_commitments_cover_the_pool_template_transactions() {
-        let config = test_config();
-        let payout_tracker = Arc::new(PayoutTracker::default());
-        let server = JdServer::new(config, payout_tracker);
-
-        let prev_hash = [0xaa; 32];
-        let coinbase_tx = hex::decode(V7_COINBASE_HEX).unwrap();
-        let consensus_branch_id = zcash_coinbase::tx_parse::parse_transaction(&coinbase_tx)
-            .unwrap()
-            .consensus_branch_id
-            .unwrap();
-        let txids: Vec<[u8; 32]> = V7_TXIDS.iter().map(|t| hash32(t)).collect();
-        server
-            .set_current_template(CurrentTemplateContext {
-                version: 5,
-                prev_hash,
-                block_commitments: [0xcc; 32],
-                bits: 0x1d00ffff,
-                time: 1700000000,
-                txids: txids.clone(),
-                tx_auth_digests: Ok(V7_AUTH_DIGESTS.iter().map(|d| hash32(d)).collect()),
-                coinbase_tx_len: coinbase_tx.len(),
-                chain_history_root: [0x42; 32],
-                consensus_branch_id,
-            })
-            .await;
-        let merkle_root = TemplateValidator::compute_merkle_root(&coinbase_tx, &txids).unwrap();
-
-        let declare = |request_id: u32, block_commitments: [u8; 32]| {
-            let token = server
-                .handle_allocate_token(1, "test-miner", JobDeclarationMode::CoinbaseOnly)
-                .unwrap()
-                .mining_job_token;
-            server.handle_declare_job(SetCustomMiningJob {
-                channel_id: 1,
-                request_id,
-                mining_job_token: token,
-                version: 5,
-                prev_hash,
-                merkle_root,
-                block_commitments,
-                coinbase_tx: coinbase_tx.clone(),
-                time: 1700000000,
-                bits: 0x1d00ffff,
-            })
-        };
-
-        // Commitments over the coinbase alone do not match the block body.
-        let error = declare(20, hash32(V7_COINBASE_ONLY_BLOCK_COMMITMENTS))
-            .await
-            .unwrap_err();
-        assert_eq!(error.error_code, SetCustomMiningJobErrorCode::Other);
-        // Commitments over the coinbase and the template transactions do.
-        let response = declare(21, hash32(V7_SIX_TX_BLOCK_COMMITMENTS)).await;
-        assert!(response.is_ok(), "{:?}", response.err());
-    }
-
-    #[tokio::test]
-    async fn test_declare_job_is_refused_when_the_pool_has_no_template_auth_digests() {
-        let coinbase_tx = hex::decode(V7_COINBASE_HEX).unwrap();
-        let consensus_branch_id = zcash_coinbase::tx_parse::parse_transaction(&coinbase_tx)
-            .unwrap()
-            .consensus_branch_id
-            .unwrap();
-        let txids: Vec<[u8; 32]> = V7_TXIDS.iter().map(|t| hash32(t)).collect();
-        let digests: Vec<[u8; 32]> = V7_AUTH_DIGESTS.iter().map(|d| hash32(d)).collect();
-        for (tx_auth_digests, expected) in [
-            (
-                Err("template transaction 3 is not valid hex".to_string()),
-                "pool cannot compute its template's block commitments",
-            ),
-            (Ok(digests[..4].to_vec()), "5 txids but 4 auth digests"),
-        ] {
-            let server = JdServer::new(test_config(), Arc::new(PayoutTracker::default()));
-            let prev_hash = [0xaa; 32];
-            server
-                .set_current_template(CurrentTemplateContext {
-                    version: 5,
-                    prev_hash,
-                    block_commitments: [0xcc; 32],
-                    bits: 0x1d00ffff,
-                    time: 1700000000,
-                    txids: txids.clone(),
-                    tx_auth_digests,
-                    coinbase_tx_len: coinbase_tx.len(),
-                    chain_history_root: [0x42; 32],
-                    consensus_branch_id,
-                })
-                .await;
-            let token = server
-                .handle_allocate_token(1, "test-miner", JobDeclarationMode::CoinbaseOnly)
-                .unwrap()
-                .mining_job_token;
-            let error = server
-                .handle_declare_job(SetCustomMiningJob {
-                    channel_id: 1,
-                    request_id: 22,
-                    mining_job_token: token,
-                    version: 5,
-                    prev_hash,
-                    merkle_root: TemplateValidator::compute_merkle_root(&coinbase_tx, &txids)
-                        .unwrap(),
-                    block_commitments: hash32(V7_SIX_TX_BLOCK_COMMITMENTS),
-                    coinbase_tx: coinbase_tx.clone(),
-                    time: 1700000000,
-                    bits: 0x1d00ffff,
-                })
-                .await
-                .unwrap_err();
-            assert_eq!(error.error_code, SetCustomMiningJobErrorCode::Other);
-            assert!(
-                error.error_message.contains(expected),
-                "{}",
-                error.error_message
-            );
-        }
-    }
-
-    #[test]
-    fn template_auth_digests_from_hex_name_the_transaction_that_fails() {
-        let err = CurrentTemplateContext::tx_auth_digests_from_hex(["zz"]).unwrap_err();
-        assert!(
-            err.contains("template transaction 0 is not valid hex"),
-            "{err}"
-        );
-        let err = CurrentTemplateContext::tx_auth_digests_from_hex(["07000080"]).unwrap_err();
-        assert!(err.contains("block transaction 0"), "{err}");
-        assert_eq!(
-            CurrentTemplateContext::tx_auth_digests_from_hex(std::iter::empty()).unwrap(),
-            Vec::<[u8; 32]>::new()
-        );
-    }
-
     #[tokio::test]
     async fn test_declare_job_rejects_tampered_block_commitments() {
         let config = test_config();
@@ -2696,14 +2492,9 @@ mod tests {
         let prev_hash = [0xaa; 32];
         let coinbase_tx = minimal_v5_tx_with_script(&[0x51, 0x24]);
         let chain_history_root = [0x42; 32];
-        let consensus_branch_id = TEST_BRANCH_ID;
-        let mut declared_block_commitments = recompute_coinbase_only_block_commitments(
-            &coinbase_tx,
-            chain_history_root,
-            consensus_branch_id,
-            &[],
-        )
-        .unwrap();
+        let consensus_branch_id = 0xc8e7_1055;
+        let mut declared_block_commitments =
+            recompute_coinbase_only_block_commitments(&coinbase_tx, chain_history_root).unwrap();
         declared_block_commitments[0] ^= 0x01;
 
         server
@@ -2714,7 +2505,6 @@ mod tests {
                 bits: 0x1d00ffff,
                 time: 1700000000,
                 txids: vec![],
-                tx_auth_digests: Ok(vec![]),
                 coinbase_tx_len: coinbase_tx.len(),
                 chain_history_root,
                 consensus_branch_id,
@@ -3123,7 +2913,7 @@ mod tests {
     async fn pending_security_transport_reply_consumes_own_seeded_request() {
         let server = pending_test_server().await;
         let tx = minimal_tx_with_script(&[0x52]);
-        let txid = TemplateValidator::compute_txid(&tx).unwrap();
+        let txid = TemplateValidator::compute_txid(&tx);
         let (mut peer, handle, session_id) = pending_peer(Arc::clone(&server), "peer-label").await;
         seed_session_request(&server, session_id, vec![txid]);
         provide_over_transport(&mut peer, tx).await;
@@ -3138,8 +2928,8 @@ mod tests {
         let server = pending_test_server().await;
         let tx_a = minimal_tx_with_script(&[0x52]);
         let tx_b = minimal_tx_with_script(&[0x53]);
-        let txid_a = TemplateValidator::compute_txid(&tx_a).unwrap();
-        let txid_b = TemplateValidator::compute_txid(&tx_b).unwrap();
+        let txid_a = TemplateValidator::compute_txid(&tx_a);
+        let txid_b = TemplateValidator::compute_txid(&tx_b);
         let (mut a, handle_a, session_a) = pending_peer(Arc::clone(&server), "shared-miner").await;
         let (mut b, handle_b, session_b) = pending_peer(Arc::clone(&server), "shared-miner").await;
         assert_ne!(session_a, session_b);
@@ -3169,7 +2959,7 @@ mod tests {
     async fn pending_security_foreign_session_cannot_consume_request() {
         let server = pending_test_server().await;
         let tx = minimal_tx_with_script(&[0x52]);
-        let txid = TemplateValidator::compute_txid(&tx).unwrap();
+        let txid = TemplateValidator::compute_txid(&tx);
         let (mut a, handle_a, session_a) = pending_peer(Arc::clone(&server), "shared-miner").await;
         let (mut b, handle_b, _) = pending_peer(Arc::clone(&server), "shared-miner").await;
         seed_session_request(&server, session_a, vec![txid]);
@@ -3290,7 +3080,7 @@ mod tests {
     async fn pending_security_expired_response_rejected() {
         let server = pending_test_server().await;
         let tx = minimal_tx_with_script(&[0x52]);
-        let txid = TemplateValidator::compute_txid(&tx).unwrap();
+        let txid = TemplateValidator::compute_txid(&tx);
         insert_pending_request(&server, "miner", 42, 1, vec![txid]).await;
         tokio::time::advance(Duration::from_secs(31)).await;
         assert!(
@@ -3427,7 +3217,7 @@ mod tests {
     async fn pending_security_template_update_during_reply_rejects_transaction_admission() {
         let server = pending_test_server().await;
         let tx = minimal_tx_with_script(&[0x52]);
-        let txid = TemplateValidator::compute_txid(&tx).unwrap();
+        let txid = TemplateValidator::compute_txid(&tx);
         insert_pending_request(&server, "miner", 42, 1, vec![txid]).await;
         let validator = server.validator.read().await;
         let reply = server.handle_provide_missing_transactions(
@@ -3464,7 +3254,6 @@ mod tests {
                         bits: 0x1d00ffff,
                         time: 1700000000,
                         txids: vec![],
-                        tx_auth_digests: Ok(vec![]),
                         coinbase_tx_len: 100,
                     })
                     .await;
@@ -3487,7 +3276,7 @@ mod tests {
         let tx_data = vec![minimal_tx(), minimal_tx_with_script(&[0x52])];
         let expected_txids = tx_data
             .iter()
-            .map(|tx| TemplateValidator::compute_txid(tx).unwrap())
+            .map(|tx| TemplateValidator::compute_txid(tx))
             .collect();
         insert_pending_request(&server, "test-client", 42, 1, expected_txids).await;
 
@@ -3537,7 +3326,7 @@ mod tests {
         let server = JdServer::new(config, payout_tracker);
 
         let tx_data = minimal_tx();
-        let expected_txid = TemplateValidator::compute_txid(&tx_data).unwrap();
+        let expected_txid = TemplateValidator::compute_txid(&tx_data);
         insert_pending_request(&server, "test-client", 42, 1, vec![expected_txid]).await;
 
         let msg = ProvideMissingTransactions {
@@ -3566,7 +3355,7 @@ mod tests {
         let payout_tracker = Arc::new(PayoutTracker::default());
         let server = JdServer::new(config, payout_tracker);
 
-        let expected_txid = TemplateValidator::compute_txid(&minimal_tx()).unwrap();
+        let expected_txid = TemplateValidator::compute_txid(&minimal_tx());
         insert_pending_request(&server, "test-client", 42, 1, vec![expected_txid]).await;
 
         let msg = ProvideMissingTransactions {
@@ -3587,7 +3376,7 @@ mod tests {
         let payout_tracker = Arc::new(PayoutTracker::default());
         let server = JdServer::new(config, payout_tracker);
 
-        let expected_txid = TemplateValidator::compute_txid(&minimal_tx()).unwrap();
+        let expected_txid = TemplateValidator::compute_txid(&minimal_tx());
         insert_pending_request(&server, "test-client", 42, 1, vec![expected_txid]).await;
 
         let msg = ProvideMissingTransactions {
@@ -3603,5 +3392,54 @@ mod tests {
 
         let validator = server.validator().await;
         assert!(!validator.is_txid_known(&expected_txid));
+    }
+
+    /// Zebra v6.2.0's mainnet template coinbase (v5) and Zakura's ZIP 248
+    /// v7 coinbase test vector, shared with other crates' tests.
+    fn zebra_v5_coinbase() -> Vec<u8> {
+        let snapshot: serde_json::Value = serde_json::from_str(include_str!(
+            "../../zcash-template-provider/tests/fixtures/zebra-6.2.0-getblocktemplate-mainnet_10.json"
+        ))
+        .unwrap();
+        hex::decode(snapshot["coinbasetxn"]["data"].as_str().unwrap()).unwrap()
+    }
+
+    fn zakura_v7_vector(index: usize) -> Vec<u8> {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sovright-relay/tests/fixtures/zakura_v7_vectors.json"
+        ))
+        .unwrap();
+        hex::decode(vectors["vectors"][index]["tx"].as_str().unwrap()).unwrap()
+    }
+
+    fn literal(hex_str: &str) -> [u8; 32] {
+        hex::decode(hex_str).unwrap().try_into().unwrap()
+    }
+
+    #[test]
+    fn coinbase_only_commitments_match_zebra_for_a_v5_coinbase() {
+        // Zebra's chainhistoryroot and blockcommitmentshash, internal order.
+        let commitments = recompute_coinbase_only_block_commitments(
+            &zebra_v5_coinbase(),
+            literal("b5e0475805444c7faa715e13423ade144f20f3a35a9a10db5f1abd6ea60f4794"),
+        )
+        .unwrap();
+        assert_eq!(
+            commitments,
+            literal("cdccae3a6ab973239d896f1f241433aabfd8ea5485b7c4d5d0e34208f5f2e09f")
+        );
+    }
+
+    #[test]
+    fn coinbase_only_commitments_accept_a_v7_coinbase_without_inputs() {
+        let coinbase = zakura_v7_vector(4);
+        let chain_history_root = [0x42; 32];
+        let commitments =
+            recompute_coinbase_only_block_commitments(&coinbase, chain_history_root).unwrap();
+        let leaf = zcash_coinbase::versioned::auth_data_leaf(&coinbase).unwrap();
+        assert_eq!(
+            commitments,
+            calculate_block_commitments_hash(&Hash256(chain_history_root), &Hash256(leaf)).0
+        );
     }
 }

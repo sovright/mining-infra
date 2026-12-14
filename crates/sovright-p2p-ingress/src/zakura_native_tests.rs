@@ -162,7 +162,7 @@ async fn native_nu7_block_reaches_submitblock_with_the_fixture_bytes() {
     let peer = fake_peer(serve_block(Arc::clone(&block))).await;
     let ingress = Ingress::start(&relay.bridge, &[&peer]).await;
 
-    peer.advertise(block.hash(), raw.len())
+    peer.advertise(block.hash())
         .await
         .expect("the fake peer advertises the fixture");
     wait_for(
@@ -230,7 +230,7 @@ async fn native_block_events_fill_the_hash_fields_like_legacy_events() {
     let events = EventSink::new(Some(log.clone())).expect("the event log opens");
     let ingress = Ingress::start_with_events(&relay.bridge, &[&peer], events).await;
 
-    peer.advertise(block.hash(), raw.len())
+    peer.advertise(block.hash())
         .await
         .expect("the fake peer advertises the fixture");
     let forwarded = wait_for_event(&log, "p2p_relay_block_forwarded").await;
@@ -269,7 +269,7 @@ async fn a_block_forwarded_from_a_legacy_peer_is_deduplicated_on_the_native_path
 
     let peer = fake_peer(serve_block(Arc::clone(&block))).await;
     let ingress = Ingress::start(&relay.bridge, &[&peer]).await;
-    peer.advertise(block.hash(), raw.len())
+    peer.advertise(block.hash())
         .await
         .expect("the fake peer advertises the fixture");
 
@@ -296,7 +296,7 @@ async fn a_block_with_another_hash_is_not_forwarded() {
     let ingress = Ingress::start(&relay.bridge, &[&peer]).await;
 
     let started = Instant::now();
-    peer.advertise(BlockHash([0x22; 32]), raw.len())
+    peer.advertise(BlockHash([0x22; 32]))
         .await
         .expect("the fake peer advertises a hash it cannot serve honestly");
     let stats = ingress.native.source_stats();
@@ -329,7 +329,7 @@ async fn a_failed_fetch_leaves_a_later_advert_of_the_hash_free() {
     let ingress = Ingress::start(&relay.bridge, &[&first, &second]).await;
 
     first
-        .advertise(block.hash(), raw.len())
+        .advertise(block.hash())
         .await
         .expect("the first peer advertises the fixture");
     let stats = ingress.native.source_stats();
@@ -338,7 +338,7 @@ async fn a_failed_fetch_leaves_a_later_advert_of_the_hash_free() {
 
     serving.store(true, Ordering::SeqCst);
     second
-        .advertise(block.hash(), raw.len())
+        .advertise(block.hash())
         .await
         .expect("the second peer advertises the fixture");
     wait_for(
@@ -389,7 +389,7 @@ async fn one_connection_survives_error_answers_and_failed_fetches() {
 
     let stats = ingress.native.source_stats();
     for (failed, byte) in [(1, 0x31), (2, 0x32)] {
-        peer.advertise(BlockHash([byte; 32]), raw.len())
+        peer.advertise(BlockHash([byte; 32]))
             .await
             .expect("the fake peer advertises a hash it does not have");
         wait_for(
@@ -399,7 +399,7 @@ async fn one_connection_survives_error_answers_and_failed_fetches() {
         )
         .await;
     }
-    peer.advertise(block.hash(), raw.len())
+    peer.advertise(block.hash())
         .await
         .expect("the fake peer advertises the fixture");
     wait_for(
@@ -464,7 +464,7 @@ async fn after_shutdown_no_advert_is_taken_and_no_request_starts() {
         "the ingress did not redial"
     );
 
-    peer.advertise(block.hash(), raw.len())
+    peer.advertise(block.hash())
         .await
         .expect("the fake peer advertises the fixture");
     sleep(Duration::from_secs(1)).await;
@@ -752,7 +752,7 @@ async fn a_delivered_block_is_not_fetched_again_for_another_peer() {
     let ingress = Ingress::start(&relay.bridge, &[&first, &second]).await;
 
     first
-        .advertise(block.hash(), raw.len())
+        .advertise(block.hash())
         .await
         .expect("the first peer advertises the fixture");
     wait_for(
@@ -763,7 +763,7 @@ async fn a_delivered_block_is_not_fetched_again_for_another_peer() {
     .await;
     let stats = ingress.native.source_stats();
     second
-        .advertise(block.hash(), raw.len())
+        .advertise(block.hash())
         .await
         .expect("the second peer advertises the fixture");
     wait_for(
