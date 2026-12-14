@@ -5,8 +5,8 @@
 
 use crate::error::{JdClientError, Result};
 use sha2::{Digest, Sha256};
-use zcash_coinbase::auth_digest::{compute_auth_data_root, compute_coinbase_auth_digest};
-use zcash_coinbase::tx_parse::parse_transaction;
+use zcash_coinbase::tx_parse::{self, parse_transaction};
+use zcash_coinbase::versioned;
 use zcash_template_provider::calculate_block_commitments_hash;
 use zcash_template_provider::types::{BlockTemplate, Hash256};
 
@@ -66,6 +66,10 @@ impl TemplateBuilder {
             return Ok(template.coinbase.clone());
         }
 
+        if versioned::is_versioned_tx(&template.coinbase) {
+            return self.build_versioned_coinbase(&template.coinbase);
+        }
+
         let (prefix, mut vout_count, mut outputs, suffix) =
             parse_coinbase_outputs(&template.coinbase)?;
 
@@ -108,6 +112,44 @@ impl TemplateBuilder {
         Ok(rebuilt)
     }
 
+    /// Replace the pool and miner outputs of a v5, v6 or v7 template coinbase.
+    ///
+    /// Same rules as the v4 path: the first transparent output pays the pool,
+    /// and an optional miner output takes 1 zatoshi from it. The transaction is
+    /// rewritten with `zcash_primitives`, so the shielded parts and, from v7,
+    /// the coinbase bundle stay exactly as the template had them.
+    fn build_versioned_coinbase(&self, coinbase: &[u8]) -> Result<Vec<u8>> {
+        let parsed = parse_transaction(coinbase)
+            .map_err(|e| JdClientError::Protocol(format!("invalid template coinbase: {}", e)))?;
+        let mut outputs = parsed.outputs;
+        if outputs.is_empty() {
+            return Err(JdClientError::Protocol(
+                "Template coinbase has no outputs".to_string(),
+            ));
+        }
+
+        outputs[0].script_pubkey = self.pool_coinbase_output.clone();
+
+        if let Some(address) = &self.miner_payout_address {
+            let miner_script = parse_script_hex(address)?;
+            if !outputs.iter().any(|out| out.script_pubkey == miner_script) {
+                if outputs[0].value == 0 {
+                    return Err(JdClientError::Protocol(
+                        "Coinbase output value is zero; cannot split miner payout".to_string(),
+                    ));
+                }
+                outputs[0].value -= 1;
+                outputs.push(tx_parse::TxOut {
+                    value: 1,
+                    script_pubkey: miner_script,
+                });
+            }
+        }
+
+        versioned::with_transparent_outputs(coinbase, &outputs)
+            .map_err(|e| JdClientError::Protocol(format!("cannot rebuild coinbase: {}", e)))
+    }
+
     /// Calculate merkle root for a modified coinbase
     ///
     /// For MVP, we use the template's merkle root directly
@@ -122,7 +164,9 @@ impl TemplateBuilder {
         }
 
         let mut txids = Vec::with_capacity(1 + template.transactions.len());
-        txids.push(compute_txid(coinbase));
+        txids.push(versioned::txid(coinbase).map_err(|e| {
+            JdClientError::Protocol(format!("invalid coinbase for merkle root: {}", e))
+        })?);
         for tx in &template.transactions {
             let hash = Hash256::from_hex(&tx.hash)
                 .map_err(|e| JdClientError::Protocol(format!("invalid tx hash: {}", e)))?;
@@ -133,27 +177,17 @@ impl TemplateBuilder {
     }
 
     /// Recompute the block commitments hash for a Coinbase-Only declaration.
+    ///
+    /// The auth data root covers the coinbase alone, as in the design for
+    /// coinbase-only jobs. Its leaf is the coinbase's ZIP 244 / ZIP 248 auth
+    /// commitment from v5 on (a v7 coinbase has no transparent input to hash).
     pub fn block_commitments(&self, template: &BlockTemplate, coinbase: &[u8]) -> Result<[u8; 32]> {
-        let parsed = parse_transaction(coinbase).map_err(|e| {
+        let auth_data_root = versioned::coinbase_only_auth_data_root(coinbase).map_err(|e| {
             JdClientError::Protocol(format!(
                 "invalid coinbase transaction for block commitments: {}",
                 e
             ))
         })?;
-        if parsed.inputs.is_empty() {
-            return Err(JdClientError::Protocol(
-                "coinbase has no transparent inputs for block commitments".to_string(),
-            ));
-        }
-
-        let mut script_sigs = Vec::new();
-        for input in parsed.inputs {
-            script_sigs.extend_from_slice(&input.script_sig);
-        }
-
-        let coinbase_digest =
-            compute_coinbase_auth_digest(&script_sigs, template.consensus_branch_id);
-        let auth_data_root = compute_auth_data_root(&[coinbase_digest]);
         Ok(
             calculate_block_commitments_hash(
                 &template.chain_history_root,
@@ -329,8 +363,6 @@ fn parse_coinbase_outputs(tx: &[u8]) -> Result<CoinbaseOutputs> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcash_coinbase::auth_digest::{compute_auth_data_root, compute_coinbase_auth_digest};
-    use zcash_coinbase::tx_parse::parse_transaction;
     use zcash_template_provider::calculate_block_commitments_hash;
     use zcash_template_provider::types::{BlockTemplate, EquihashHeader};
 
@@ -374,15 +406,40 @@ mod tests {
     }
 
     fn expected_commitments_for_coinbase(template: &BlockTemplate, coinbase: &[u8]) -> [u8; 32] {
-        let parsed = parse_transaction(coinbase).unwrap();
-        let mut script_sigs = Vec::new();
-        for input in parsed.inputs {
-            script_sigs.extend_from_slice(&input.script_sig);
-        }
-        let coinbase_digest =
-            compute_coinbase_auth_digest(&script_sigs, template.consensus_branch_id);
-        let auth_root = compute_auth_data_root(&[coinbase_digest]);
+        let auth_root = versioned::coinbase_only_auth_data_root(coinbase).unwrap();
         calculate_block_commitments_hash(&template.chain_history_root, &Hash256(auth_root)).0
+    }
+
+    fn literal(hex_str: &str) -> [u8; 32] {
+        hex::decode(hex_str).unwrap().try_into().unwrap()
+    }
+
+    /// Zebra v6.2.0's mainnet template (a v5 coinbase and no other
+    /// transactions), shared with the template provider's tests.
+    fn zebra_v5_template() -> BlockTemplate {
+        let snapshot: serde_json::Value = serde_json::from_str(include_str!(
+            "../../zcash-template-provider/tests/fixtures/zebra-6.2.0-getblocktemplate-mainnet_10.json"
+        ))
+        .unwrap();
+        let coinbase = hex::decode(snapshot["coinbasetxn"]["data"].as_str().unwrap()).unwrap();
+        let mut template = template_for_commitment_test(coinbase);
+        // chainhistoryroot and merkleroot in internal order (Zebra prints them reversed).
+        template.chain_history_root = Hash256(literal(
+            "b5e0475805444c7faa715e13423ade144f20f3a35a9a10db5f1abd6ea60f4794",
+        ));
+        template.header.merkle_root = Hash256(literal(
+            "8a3e898f9107c5686398af44e4227a546b8278950701ef1f4352ba6a7dc8d40d",
+        ));
+        template
+    }
+
+    /// Zakura's ZIP 248 test vector 4: a v7 coinbase with transparent outputs.
+    fn zakura_v7_coinbase() -> Vec<u8> {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sovright-relay/tests/fixtures/zakura_v7_vectors.json"
+        ))
+        .unwrap();
+        hex::decode(vectors["vectors"][4]["tx"].as_str().unwrap()).unwrap()
     }
 
     #[test]
@@ -429,6 +486,92 @@ mod tests {
         assert_eq!(
             builder.block_commitments(&template, &coinbase).unwrap(),
             expected
+        );
+    }
+
+    #[test]
+    fn v5_template_commitments_match_zebra() {
+        let template = zebra_v5_template();
+        let builder = TemplateBuilder::new(vec![], 256, None);
+        // Zebra's blockcommitmentshash, internal order.
+        assert_eq!(
+            builder
+                .block_commitments(&template, &template.coinbase)
+                .unwrap(),
+            literal("cdccae3a6ab973239d896f1f241433aabfd8ea5485b7c4d5d0e34208f5f2e09f")
+        );
+    }
+
+    #[test]
+    fn v5_template_merkle_root_uses_the_v5_txid() {
+        let template = zebra_v5_template();
+        let builder = TemplateBuilder::new(vec![], 256, None);
+        // Any coinbase other than the template's own is hashed; feed the same
+        // bytes through a copy so the shortcut does not apply.
+        let mut copy = template.clone();
+        copy.header.merkle_root = Hash256([0; 32]);
+        copy.coinbase = vec![0];
+        assert_eq!(
+            builder
+                .calculate_merkle_root(&copy, &template.coinbase)
+                .unwrap(),
+            template.header.merkle_root.0
+        );
+    }
+
+    #[test]
+    fn v5_template_coinbase_takes_the_pool_and_miner_outputs() {
+        let template = zebra_v5_template();
+        let pool_script = vec![0x76, 0xa9, 0x14, 0xaa, 0xbb];
+        let builder = TemplateBuilder::new(pool_script.clone(), 256, Some("hex:51".to_string()));
+        let coinbase = builder.build_coinbase(&template).unwrap();
+
+        let before = parse_transaction(&template.coinbase).unwrap();
+        let after = parse_transaction(&coinbase).unwrap();
+        assert_eq!(after.version, 5);
+        assert_eq!(after.inputs.len(), before.inputs.len());
+        assert_eq!(after.outputs[0].script_pubkey, pool_script);
+        assert_eq!(after.outputs[0].value, before.outputs[0].value - 1);
+        let miner = after.outputs.last().unwrap();
+        assert_eq!((miner.value, miner.script_pubkey.clone()), (1, vec![0x51]));
+
+        assert_ne!(
+            builder.block_commitments(&template, &coinbase).unwrap(),
+            builder.template_block_commitments(&template)
+        );
+        assert_eq!(
+            builder.block_commitments(&template, &coinbase).unwrap(),
+            expected_commitments_for_coinbase(&template, &coinbase)
+        );
+    }
+
+    #[test]
+    fn v7_coinbase_takes_the_pool_output_and_keeps_its_digests() {
+        let template = template_for_commitment_test(zakura_v7_coinbase());
+        let pool_script = vec![0x52, 0x53];
+        let builder = TemplateBuilder::new(pool_script.clone(), 256, Some("hex:51".to_string()));
+        let coinbase = builder.build_coinbase(&template).unwrap();
+
+        let after = parse_transaction(&coinbase).unwrap();
+        assert_eq!(after.version, 7);
+        assert!(after.inputs.is_empty());
+        assert_eq!(after.outputs[0].script_pubkey, pool_script);
+        assert_eq!(after.outputs.last().unwrap().script_pubkey, vec![0x51]);
+
+        // The leaf is the v7 auth commitment; only outputs changed, so it is
+        // the template's.
+        assert_eq!(
+            versioned::auth_data_leaf(&coinbase).unwrap(),
+            versioned::auth_data_leaf(&template.coinbase).unwrap()
+        );
+        assert_eq!(
+            builder.block_commitments(&template, &coinbase).unwrap(),
+            expected_commitments_for_coinbase(&template, &coinbase)
+        );
+        // The merkle leaf is the v7 txid, not a double SHA-256.
+        assert_eq!(
+            builder.calculate_merkle_root(&template, &coinbase).unwrap(),
+            versioned::txid(&coinbase).unwrap()
         );
     }
 }

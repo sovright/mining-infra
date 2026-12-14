@@ -44,11 +44,16 @@ sha2 = "0.10"
 # Zcash transaction parsing + ZIP-244 txid/auth-digest (for short_id-ing block
 # transactions the tx cache missed). `circuits`/`multicore` (halo2 proving) are
 # not needed -- we only parse and hash, never verify proofs.
-# NU7 branch ID support is first published in these prereleases. Exact pins
-# prevent an unrelated prerelease update from changing the qualified parser.
-zcash_encoding = { version = "=0.5.0", default-features = false, features = ["std"] }
-zcash_primitives = { version = "=0.31.0", default-features = false, features = ["std"] }
-zcash_protocol = { version = "=0.11.0", default-features = false }
+# NU8 (branch ID 0x42e13092, ZIP 248 v7 transactions; Testnet height 4,726,000,
+# Mainnet height 3,685,000). zcash_protocol 0.12.0 is the first release that
+# schedules the Mainnet height; zcash_primitives has no NU8 release yet beyond
+# 0.32.0-pre.1. Their v7 txids and authorizing data commitments match Zakura's
+# known-answer vectors (see sovright-relay's `v7_transactions_match_zakura_vectors`).
+# Exact pins keep an unrelated update from changing the qualified parser.
+zcash_encoding = { version = "=0.6.0", default-features = false, features = ["std"] }
+zcash_primitives = { version = "=0.32.0-pre.1", default-features = false, features = ["std"] }
+zcash_protocol = { version = "=0.12.0", default-features = false }
+zcash_transparent = { version = "=0.13.0-pre.1", default-features = false }
 
 # reed-solomon-erasure 6.0.0 is unreleased upstream since 2022 and pins
 # lru 0.7 (RUSTSEC-2026-0253). Same version, patched dependencies.

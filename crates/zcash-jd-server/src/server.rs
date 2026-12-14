@@ -104,24 +104,11 @@ fn share_dedup_key(share: &JdShare) -> [u8; 32] {
 fn recompute_coinbase_only_block_commitments(
     coinbase_tx: &[u8],
     chain_history_root: [u8; 32],
-    consensus_branch_id: u32,
 ) -> std::result::Result<[u8; 32], String> {
-    let parsed = zcash_coinbase::tx_parse::parse_transaction(coinbase_tx)
+    // From v5 the coinbase's leaf is its own auth commitment, which already
+    // binds the consensus branch id; a v7 coinbase has no transparent input.
+    let auth_data_root = zcash_coinbase::versioned::coinbase_only_auth_data_root(coinbase_tx)
         .map_err(|e| format!("declared coinbase cannot be parsed for commitments: {}", e))?;
-    if parsed.inputs.is_empty() {
-        return Err("declared coinbase has no transparent inputs for commitments".to_string());
-    }
-
-    let mut script_sigs = Vec::new();
-    for input in parsed.inputs {
-        script_sigs.extend_from_slice(&input.script_sig);
-    }
-
-    let coinbase_digest = zcash_coinbase::auth_digest::compute_coinbase_auth_digest(
-        &script_sigs,
-        consensus_branch_id,
-    );
-    let auth_data_root = zcash_coinbase::auth_digest::compute_auth_data_root(&[coinbase_digest]);
     Ok(calculate_block_commitments_hash(&Hash256(chain_history_root), &Hash256(auth_data_root)).0)
 }
 
@@ -456,7 +443,6 @@ impl JdServer {
             let expected_block_commitments = recompute_coinbase_only_block_commitments(
                 &request.coinbase_tx,
                 template.chain_history_root,
-                template.consensus_branch_id,
             )
             .map_err(|reason| {
                 SetCustomMiningJobError::new(
@@ -2457,12 +2443,8 @@ mod tests {
         let coinbase_tx = minimal_v5_tx_with_script(&[0x51, 0x24]);
         let chain_history_root = [0x42; 32];
         let consensus_branch_id = 0xc8e7_1055;
-        let declared_block_commitments = recompute_coinbase_only_block_commitments(
-            &coinbase_tx,
-            chain_history_root,
-            consensus_branch_id,
-        )
-        .unwrap();
+        let declared_block_commitments =
+            recompute_coinbase_only_block_commitments(&coinbase_tx, chain_history_root).unwrap();
         assert_ne!(declared_block_commitments, [0xcc; 32]);
 
         server
@@ -2511,12 +2493,8 @@ mod tests {
         let coinbase_tx = minimal_v5_tx_with_script(&[0x51, 0x24]);
         let chain_history_root = [0x42; 32];
         let consensus_branch_id = 0xc8e7_1055;
-        let mut declared_block_commitments = recompute_coinbase_only_block_commitments(
-            &coinbase_tx,
-            chain_history_root,
-            consensus_branch_id,
-        )
-        .unwrap();
+        let mut declared_block_commitments =
+            recompute_coinbase_only_block_commitments(&coinbase_tx, chain_history_root).unwrap();
         declared_block_commitments[0] ^= 0x01;
 
         server
@@ -3414,5 +3392,54 @@ mod tests {
 
         let validator = server.validator().await;
         assert!(!validator.is_txid_known(&expected_txid));
+    }
+
+    /// Zebra v6.2.0's mainnet template coinbase (v5) and Zakura's ZIP 248
+    /// v7 coinbase test vector, shared with other crates' tests.
+    fn zebra_v5_coinbase() -> Vec<u8> {
+        let snapshot: serde_json::Value = serde_json::from_str(include_str!(
+            "../../zcash-template-provider/tests/fixtures/zebra-6.2.0-getblocktemplate-mainnet_10.json"
+        ))
+        .unwrap();
+        hex::decode(snapshot["coinbasetxn"]["data"].as_str().unwrap()).unwrap()
+    }
+
+    fn zakura_v7_vector(index: usize) -> Vec<u8> {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sovright-relay/tests/fixtures/zakura_v7_vectors.json"
+        ))
+        .unwrap();
+        hex::decode(vectors["vectors"][index]["tx"].as_str().unwrap()).unwrap()
+    }
+
+    fn literal(hex_str: &str) -> [u8; 32] {
+        hex::decode(hex_str).unwrap().try_into().unwrap()
+    }
+
+    #[test]
+    fn coinbase_only_commitments_match_zebra_for_a_v5_coinbase() {
+        // Zebra's chainhistoryroot and blockcommitmentshash, internal order.
+        let commitments = recompute_coinbase_only_block_commitments(
+            &zebra_v5_coinbase(),
+            literal("b5e0475805444c7faa715e13423ade144f20f3a35a9a10db5f1abd6ea60f4794"),
+        )
+        .unwrap();
+        assert_eq!(
+            commitments,
+            literal("cdccae3a6ab973239d896f1f241433aabfd8ea5485b7c4d5d0e34208f5f2e09f")
+        );
+    }
+
+    #[test]
+    fn coinbase_only_commitments_accept_a_v7_coinbase_without_inputs() {
+        let coinbase = zakura_v7_vector(4);
+        let chain_history_root = [0x42; 32];
+        let commitments =
+            recompute_coinbase_only_block_commitments(&coinbase, chain_history_root).unwrap();
+        let leaf = zcash_coinbase::versioned::auth_data_leaf(&coinbase).unwrap();
+        assert_eq!(
+            commitments,
+            calculate_block_commitments_hash(&Hash256(chain_history_root), &Hash256(leaf)).0
+        );
     }
 }

@@ -910,13 +910,14 @@ mod tests {
         window
     }
 
-    // Test serialized capability, not just a private constant: NU7 peers use
-    // the first i32 of the version payload to decide whether to disconnect us.
+    // Test serialized capability, not just a private constant: Zakura mainnet
+    // nodes use the first i32 of the version payload to decide whether to
+    // disconnect us, and require 170210 from NU8 (height 3,685,000, ZIP 204).
     #[test]
-    fn outgoing_version_satisfies_nu7_mainnet_peer_floor() {
+    fn outgoing_version_satisfies_nu8_mainnet_peer_floor() {
         let payload = version_payload("127.0.0.1:8233".parse().unwrap(), Network::Mainnet, false);
         let advertised = i32::from_le_bytes(payload[..4].try_into().unwrap());
-        assert_eq!(advertised, 170_190);
+        assert_eq!(advertised, 170_210);
         assert_eq!(
             &payload[4..12],
             &[0; 8],
@@ -924,10 +925,15 @@ mod tests {
         );
     }
 
+    // Zakura testnet nodes disconnect peers below 170200 (ZIP 204, NU8) from
+    // Testnet height 4,726,000.
     #[test]
     fn testnet_advertises_its_own_version_with_unchanged_services() {
         let payload = version_payload("127.0.0.1:18233".parse().unwrap(), Network::Testnet, false);
-        assert_eq!(i32::from_le_bytes(payload[..4].try_into().unwrap()), 170180);
+        assert_eq!(
+            i32::from_le_bytes(payload[..4].try_into().unwrap()),
+            170_200
+        );
         assert_eq!(u64::from_le_bytes(payload[4..12].try_into().unwrap()), 0);
     }
 
@@ -1059,7 +1065,7 @@ mod tests {
     /// transaction cache and feed are both off (no tx getdata is ever sent).
     #[tokio::test]
     async fn observer_records_inventory_when_transaction_fetch_is_disabled() {
-        let (path, task, mut stream) = observed_peer("inv-no-fetch", 170_190).await;
+        let (path, task, mut stream) = observed_peer("inv-no-fetch", 170_210).await;
         let inv = encode_inventory(&[Inventory {
             inv_type: crate::wire::MSG_TX,
             hash: [0x37; 32],
@@ -1101,7 +1107,7 @@ mod tests {
     async fn announcements_are_deduplicated_and_rate_limited_per_connection() {
         // One large inv must not flood the collector with unknown block hashes
         // (it treats them as an unresolved chain transition) or the queue.
-        let (path, task, mut stream) = observed_peer("inv-cap", 170_190).await;
+        let (path, task, mut stream) = observed_peer("inv-cap", 170_210).await;
         // 20 unique blocks, each announced twice, plus 300 transactions.
         let mut entries: Vec<Inventory> = (0..20)
             .map(|i| numbered(crate::wire::MSG_BLOCK, i, 0xb1))
@@ -1151,7 +1157,7 @@ mod tests {
     #[tokio::test]
     async fn a_trickle_of_block_announcements_is_rate_limited_across_messages() {
         // Small invs used to bypass the per-message cap entirely.
-        let (path, task, mut stream) = observed_peer("inv-trickle", 170_190).await;
+        let (path, task, mut stream) = observed_peer("inv-trickle", 170_210).await;
         for i in 0..10 {
             let inv = encode_inventory(&[numbered(crate::wire::MSG_BLOCK, i, 0xb2)]);
             write_message(&mut stream, Network::Mainnet, "inv", &inv)
@@ -1184,7 +1190,7 @@ mod tests {
     async fn a_peer_whose_announced_blocks_never_arrive_is_disconnected() {
         let mut config = peer_test_config();
         config.inventory_limits.timeout = Duration::from_millis(50);
-        let (path, task, mut stream) = observed_peer_with("undelivered", 170_190, config).await;
+        let (path, task, mut stream) = observed_peer_with("undelivered", 170_210, config).await;
         for i in 0..crate::observation::MAX_UNDELIVERED_BLOCK_ANNOUNCEMENTS as u32 {
             let inv = encode_inventory(&[numbered(crate::wire::MSG_BLOCK, i, 0xb3)]);
             write_message(&mut stream, Network::Mainnet, "inv", &inv)
@@ -1231,7 +1237,7 @@ mod tests {
 
     #[tokio::test]
     async fn junk_block_deliveries_are_not_observed_and_count_as_undelivered() {
-        let (path, task, mut stream) = observed_peer("junk-block", 170_190).await;
+        let (path, task, mut stream) = observed_peer("junk-block", 170_210).await;
         for tag in [1u8, 2] {
             let junk = junk_header(tag);
             let inv = encode_inventory(&[block_inventory(&junk)]);
@@ -1263,7 +1269,7 @@ mod tests {
     async fn a_valid_delivery_even_late_resets_the_undelivered_count() {
         let mut config = peer_test_config();
         config.inventory_limits.timeout = Duration::from_millis(50);
-        let (path, task, mut stream) = observed_peer_with("late-block", 170_190, config).await;
+        let (path, task, mut stream) = observed_peer_with("late-block", 170_210, config).await;
         let ping = 7u64.to_le_bytes();
         // One undelivered fake, then a real block announced and delivered after
         // its request expired (a slow large block), then another fake.
@@ -1308,7 +1314,7 @@ mod tests {
 
     #[tokio::test]
     async fn notfound_for_announced_blocks_counts_as_undelivered() {
-        let (path, task, mut stream) = observed_peer("notfound", 170_190).await;
+        let (path, task, mut stream) = observed_peer("notfound", 170_210).await;
         let blocks: Vec<Inventory> = (0..crate::observation::MAX_UNDELIVERED_BLOCK_ANNOUNCEMENTS
             as u32)
             .map(|i| numbered(crate::wire::MSG_BLOCK, i, 0xb4))
@@ -2774,7 +2780,7 @@ mod tests {
                 assert!(
                     rejected_forwarding_handshake("version", &version, use_relay)
                         .await
-                        .contains("170190")
+                        .contains("170210")
                 );
             }
         }
@@ -2786,6 +2792,25 @@ mod tests {
         config.tx_feed_addr = Some("127.0.0.1:9".parse().unwrap());
         config.forwarding_min_peer_version = Some(170_160);
         let mut peer = TestPeer::start_with_remote_version("floor-override", config, 170_160).await;
+        let inventory = numbered_inventory(crate::wire::MSG_BLOCK, 1);
+        assert_eq!(peer.announce(&[inventory]).await, vec![inventory]);
+    }
+
+    // Until Mainnet NU8 activates at 3,685,000, most peers still advertise
+    // 170190. The default floor follows the advertised 170210, so operators
+    // who need them before activation lower the floor to 170190.
+    #[tokio::test]
+    async fn nu7_mainnet_peer_needs_floor_override_after_nu8_bump() {
+        let mut version =
+            version_payload("127.0.0.1:8233".parse().unwrap(), Network::Mainnet, false);
+        version[..4].copy_from_slice(&170_190i32.to_le_bytes());
+        let err = rejected_forwarding_handshake("version", &version, false).await;
+        assert!(err.contains("170190 < 170210"), "{err}");
+
+        let mut config = peer_test_config();
+        config.tx_feed_addr = Some("127.0.0.1:9".parse().unwrap());
+        config.forwarding_min_peer_version = Some(170_190);
+        let mut peer = TestPeer::start_with_remote_version("nu7-transition", config, 170_190).await;
         let inventory = numbered_inventory(crate::wire::MSG_BLOCK, 1);
         assert_eq!(peer.announce(&[inventory]).await, vec![inventory]);
     }

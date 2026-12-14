@@ -14,8 +14,8 @@
 //! failure that falls back to `getblocktxn` or the raw block.
 //!
 //! TXID, NOT WTXID (load-bearing): the merkle tree commits to *txids*. For v5
-//! (ZIP-244) and v6 (ZIP-229, NU6.3/Ironwood) the txid is a personalized
-//! BLAKE2b digest over effecting data, which is NOT the double-SHA256 of the
+//! (ZIP-244), v6 (ZIP-229, NU6.3/Ironwood) and v7 (ZIP-248, NU8) the txid is a
+//! personalized BLAKE2b digest over effecting data, which is NOT the double-SHA256 of the
 //! wire bytes; for v4 and earlier it is exactly that double-SHA256. Both rules
 //! are exercised against a real mainnet block in the tests below -- block
 //! 3470793 carries five v6 and two v4 transactions, so a regression in either
@@ -46,16 +46,27 @@ pub(crate) const MERKLE_ROOT_RANGE: std::ops::Range<usize> = 36..68;
 /// the only definition of it in the workspace: `sovright-p2p-ingress` re-exports
 /// this rather than declaring its own.
 ///
-/// For v5/v6 -- the only versions whose txid is not a plain double-SHA256 --
+/// For v5/v6/v7 -- the only versions whose txid is not a plain double-SHA256 --
 /// `Transaction::read` takes the consensus branch id from the transaction bytes
 /// themselves, so this argument never influences a txid or auth digest we
 /// compute. For v4 the reader stores it but hashes the bytes, and it does not
 /// check `valid_in_branch` on read, so pre-NU7 v4 transactions still parse.
 /// `reader_hint_does_not_change_txids` pins the txids and the v4 parse; the
 /// ingress wtxid tests pin the auth digests. It is threaded only to satisfy the
-/// reader API: any value works for v5/v6 and the v4 read path today, and Nu7 is
-/// chosen to track the newest known branch, not because NU7 is active.
-pub const TX_READER_BRANCH_HINT: BranchId = BranchId::Nu7;
+/// reader API: any value works for v5/v6/v7 and the v4 read path today, and Nu8
+/// is chosen to track the newest known branch, not because NU8 is active.
+pub const TX_READER_BRANCH_HINT: BranchId = BranchId::Nu8;
+
+/// Transaction versions whose txid is a BLAKE2b digest (ZIP-244, ZIP-229,
+/// ZIP-248) and which carry an authorizing data commitment. Every other version
+/// is identified by the double-SHA256 of its bytes and has no auth digest.
+///
+/// Extend this the moment a new transaction version activates: a version left
+/// out falls back to double-SHA256, so every block holding it fails the merkle
+/// check and is never reconstructed from short IDs.
+pub fn has_digest_txid(version: TxVersion) -> bool {
+    matches!(version, TxVersion::V5 | TxVersion::V6 | TxVersion::V7)
+}
 
 fn sha256d(bytes: &[u8]) -> [u8; 32] {
     let first = Sha256::digest(bytes);
@@ -67,9 +78,9 @@ fn sha256d(bytes: &[u8]) -> [u8; 32] {
 
 /// The txid a block's merkle tree commits to, in internal (wire) byte order.
 ///
-/// v5/v6 carry a ZIP-244 txid; everything else -- including a transaction that
+/// v5/v6/v7 carry a BLAKE2b txid; everything else -- including a transaction that
 /// fails to parse -- falls back to double-SHA256 of the wire bytes, which is
-/// the correct rule for v4 and earlier. A malformed v5/v6 transaction therefore
+/// the correct rule for v4 and earlier. A malformed v5/v6/v7 transaction therefore
 /// yields a txid that will not match the header, so the block fails the merkle
 /// check rather than being submitted on a silent parse failure. Never panics.
 pub fn txid_from_tx_bytes(tx_bytes: &[u8]) -> [u8; 32] {
@@ -78,7 +89,7 @@ pub fn txid_from_tx_bytes(tx_bytes: &[u8]) -> [u8; 32] {
         // A well-formed transaction consumes its whole slice; a leftover tail
         // means we mis-parsed, so fall through rather than trust the txid.
         let consumed_all = cursor.position() as usize == tx_bytes.len();
-        if consumed_all && matches!(tx.version(), TxVersion::V5 | TxVersion::V6) {
+        if consumed_all && has_digest_txid(tx.version()) {
             return *tx.txid().as_ref();
         }
     }
@@ -463,11 +474,12 @@ mod tests {
         assert_eq!(txid_from_tx_bytes(v4), sha256d(v4));
     }
 
-    /// The pinned zcash crates must be the releases that schedule NU7 on
-    /// mainnet (ZIP 259, Zebra 7.0.0), with the branch id the hint names. The
-    /// `-pre.0` prereleases left the mainnet height unset.
+    /// The pinned zcash crates must keep NU7 where it activated (ZIP 259,
+    /// Zebra 7.0.0) and schedule NU8 where Zakura does: Testnet 4,726,000 from
+    /// Zakura 1.9.2 and Mainnet 3,685,000 from zcash_protocol 0.12.0. The hint
+    /// names NU8's branch id.
     #[test]
-    fn pinned_protocol_crate_schedules_nu7_on_mainnet() {
+    fn pinned_protocol_crate_schedules_nu8_like_zakura() {
         use zcash_protocol::consensus::{
             BlockHeight, MAIN_NETWORK, NetworkUpgrade, Parameters, TEST_NETWORK,
         };
@@ -479,7 +491,55 @@ mod tests {
             TEST_NETWORK.activation_height(NetworkUpgrade::Nu7),
             Some(BlockHeight::from_u32(4_465_026))
         );
-        assert_eq!(u32::from(TX_READER_BRANCH_HINT), 0x7719_0ad9);
+        assert_eq!(
+            MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(3_685_000))
+        );
+        assert_eq!(
+            TEST_NETWORK.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(4_726_000))
+        );
+        assert_eq!(u32::from(TX_READER_BRANCH_HINT), 0x42e1_3092);
+    }
+
+    /// NU8's v7 transactions (ZIP 248): every Zakura known-answer vector parses
+    /// whole, takes the BLAKE2b txid rather than double-SHA256, and gets the
+    /// txid and authorizing data commitment Zakura computes. Covers legacy and
+    /// post-quantum transparent, Sapling, Orchard, Ironwood and v7 coinbases.
+    #[test]
+    fn v7_transactions_match_zakura_vectors() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/zakura_v7_vectors.json")).unwrap();
+        let vectors = fixture["vectors"].as_array().unwrap();
+        assert_eq!(vectors.len(), 8);
+        for vector in vectors {
+            let name = vector["bundles"].as_str().unwrap();
+            let bytes = hex::decode(vector["tx"].as_str().unwrap()).unwrap();
+            assert_eq!(&bytes[..4], &[0x07, 0x00, 0x00, 0x80], "{name}: not v7");
+            let mut cursor = Cursor::new(bytes.as_slice());
+            let tx = Transaction::read(&mut cursor, TX_READER_BRANCH_HINT)
+                .unwrap_or_else(|e| panic!("{name}: must parse: {e}"));
+            assert_eq!(
+                cursor.position() as usize,
+                bytes.len(),
+                "{name}: read whole"
+            );
+            assert_eq!(tx.version(), TxVersion::V7, "{name}");
+            assert!(has_digest_txid(tx.version()), "{name}");
+            let txid = txid_from_tx_bytes(&bytes);
+            assert_ne!(txid, sha256d(&bytes), "{name}: v7 txid must not be sha256d");
+            assert_eq!(
+                hex::encode(txid),
+                vector["txid"].as_str().unwrap(),
+                "{name}"
+            );
+            let auth = tx.auth_commitment(&()).expect("v7 auth digest");
+            assert_eq!(
+                hex::encode(auth.as_bytes()),
+                vector["auth_digest"].as_str().unwrap(),
+                "{name}: auth digest"
+            );
+        }
     }
 
     /// The branch hint handed to `Transaction::read` must not move any txid, so
@@ -491,7 +551,7 @@ mod tests {
     fn reader_hint_does_not_change_txids() {
         let (_, txs) = fixture();
         for (index, tx) in txs.iter().enumerate() {
-            let txids: Vec<[u8; 32]> = [BranchId::Nu6_3, BranchId::Nu7]
+            let txids: Vec<[u8; 32]> = [BranchId::Nu6_3, BranchId::Nu7, BranchId::Nu8]
                 .into_iter()
                 .map(|hint| {
                     let mut cursor = Cursor::new(tx.as_slice());
@@ -505,9 +565,12 @@ mod tests {
                     *parsed.txid().as_ref()
                 })
                 .collect();
-            assert_eq!(txids[0], txids[1], "tx {index}: txid depends on the hint");
+            assert!(
+                txids.windows(2).all(|pair| pair[0] == pair[1]),
+                "tx {index}: txid depends on the hint"
+            );
             assert_eq!(
-                txids[1],
+                txids[2],
                 txid_from_tx_bytes(tx),
                 "tx {index}: reader and txid_from_tx_bytes disagree"
             );

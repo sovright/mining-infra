@@ -41,8 +41,8 @@ impl Network {
     }
     pub const fn protocol_version(self) -> i32 {
         match self {
-            Self::Mainnet => 170190,
-            Self::Testnet => 170180,
+            Self::Mainnet => 170210,
+            Self::Testnet => 170200,
         }
     }
     pub fn name(self) -> &'static str {

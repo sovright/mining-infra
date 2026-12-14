@@ -1,15 +1,23 @@
-//! A stateless Zakura native peer: no header-sync driver and no chain database.
+//! A stateless Zakura native peer: no header sync, no chain database and no
+//! discovery.
 //!
-//! Without a header-sync driver, `zakura-network` starts no block-sync reactor, so
-//! the endpoint offers only discovery and legacy gossip. Over legacy gossip a peer
-//! advertises new blocks by hash and serves their bodies on request.
+//! Zakura 1.9.2 removed legacy gossip, so native peers no longer advertise new
+//! blocks by hash. A Zakura node now tells each block-sync peer (stream 6) the
+//! highest block it can serve, in a `Status` message, when the session opens and
+//! within about a second of each new tip. This endpoint runs only that stream, as
+//! a client: every `Status` that raises a peer's servable tip, the first one on a
+//! session included, is an advertisement of `tip_hash` at `servable_high`. The
+//! body is then asked of that peer alone, with one `GetBlocks` for that height,
+//! and must hash to `tip_hash`.
 //!
-//! The endpoint is not limited to the configured peers: it dials them, but its
-//! discovery also dials peers it learns of, and any peer may connect to it. Every
-//! connected peer can advertise to it and can be asked for a body.
+//! The endpoint sends no `Status` of its own, so Zakura nodes never ask it for
+//! blocks; a `GetBlocks` that comes anyway is answered `RangeUnavailable`.
+//!
+//! It dials only the configured peers. Any peer may still connect to it, and every
+//! connected peer can advertise to it.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     net::SocketAddr,
     path::PathBuf,
@@ -21,197 +29,497 @@ use std::{
     time::Duration,
 };
 
-use indexmap::IndexSet;
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::{JoinError, JoinHandle, JoinSet},
     time::timeout,
 };
-use tower::{Service, ServiceExt, util::BoxCloneService};
-use zakura_chain::{block, parameters::Network, serialization::ZcashSerialize};
+use zakura_chain::{block, parameters::Network};
 use zakura_network::{
-    BoxError, Config, InventoryResponse, P2pStack, PeerSource, Request, Response,
+    BoxError, Config, P2pStack, PeerSource,
     zakura::{
-        LegacyGossipSink, LegacyRequestAdapter, ZakuraConfig, ZakuraEndpoint,
-        spawn_zakura_endpoint_with_services,
+        BlockSyncMessage, BlockSyncStatus, Frame, FramedRecv, FramedSend, MAX_BS_MESSAGE_BYTES,
+        MSG_BS_BLOCK, Peer, Service, ServiceRegistry, SessionOpening, SessionPolicy, Stream,
+        StreamQueueDepths, ZAKURA_CAP_BLOCK_SYNC_REGULATED,
+        ZAKURA_REGULATED_BLOCK_SYNC_STREAM_VERSION, ZAKURA_STREAM_BLOCK_SYNC, ZakuraConfig,
+        ZakuraConnId, ZakuraEndpoint, ZakuraHandshakeConfig, ZakuraLocalLimits, ZakuraPeerId,
+        ZakuraProtocolHandler, ZakuraSupervisorHandle, ZakuraTrace,
     },
 };
+use zakura_quic::{NodeAddr, NodeId, QuicEndpoint};
 
 /// A block hash in internal byte order. Its `Display` gives the usual reversed hex.
 pub use zakura_chain::block::Hash as BlockHash;
 
-/// The legacy-gossip inbound service an endpoint hands requests from peers to.
-pub type Inbound = BoxCloneService<Request, Response, BoxError>;
+/// The stream-6 frame cap: the largest message plus the 8-byte frame header, as
+/// Zakura declares it.
+const BLOCK_SYNC_FRAME_BYTES: u32 = (MAX_BS_MESSAGE_BYTES + 8) as u32;
 
-/// A block advertisement received from a native peer.
+/// Frames either side of a stream-6 session may queue. A client has at most one
+/// request open per peer, so a few slots are plenty.
+const BLOCK_SYNC_QUEUE_DEPTH: usize = 8;
+
+/// The stream-6 layout this endpoint registers: Zakura's kind, version and
+/// capability, without Zakura's message table, which it keeps private. Frames are
+/// still checked when they are decoded.
+pub const BLOCK_SYNC_STREAMS: [Stream; 1] = [Stream {
+    kind: ZAKURA_STREAM_BLOCK_SYNC,
+    version: ZAKURA_REGULATED_BLOCK_SYNC_STREAM_VERSION,
+    frame_cap: BLOCK_SYNC_FRAME_BYTES,
+    capability: ZAKURA_CAP_BLOCK_SYNC_REGULATED,
+    queue_depths: Some(StreamQueueDepths {
+        inbound: BLOCK_SYNC_QUEUE_DEPTH,
+        outbound: BLOCK_SYNC_QUEUE_DEPTH,
+    }),
+    ..Stream::PERSISTENT
+}];
+
+/// The session policy Zakura's own block-sync service uses: either side opens
+/// the stream, and a session that ends may open again on the same connection.
+pub fn block_sync_session_policy() -> SessionPolicy {
+    SessionPolicy {
+        opening: SessionOpening::EitherSide,
+        reopen: true,
+    }
+}
+
+/// A new tip announced by a native peer.
 #[derive(Clone, Debug)]
 pub struct NativeAdvert {
-    /// The advertised block hash.
+    /// The announced tip hash.
     pub hash: block::Hash,
-    /// The peer that advertised it.
+    /// The announced tip height.
+    pub height: block::Height,
+    /// The peer that announced it.
     pub source: PeerSource,
 }
 
-/// Returns a config that runs only the native stack, with `bootstrap_peers` as its
-/// bootstrap list.
-///
-/// `bootstrap_peers` replaces Zakura's built-in Mainnet list. Discovery may still
-/// dial other peers, and inbound connections are accepted. `identity_dir` holds
-/// the node key and the discovery sequence file.
+/// Returns a config for a native-only node with `identity_dir` as its identity
+/// directory. Only the network, the identity directory, the listen address and the
+/// per-IP connection limit are read from it.
 pub fn stateless_config(
     network: Network,
     identity_dir: PathBuf,
     listen_addr: SocketAddr,
-    bootstrap_peers: Vec<String>,
 ) -> Config {
-    Config {
+    let mut config = Config {
         network,
         p2p_stack: P2pStack::Zakura,
         identity_dir,
-        zakura: ZakuraConfig {
-            listen_addr: Some(listen_addr),
-            bootstrap_peers,
-            ..ZakuraConfig::default()
-        },
         ..Config::default()
-    }
+    };
+    config.zakura = ZakuraConfig {
+        listen_addr: Some(listen_addr),
+        bootstrap_peers: Vec::new(),
+        ..config.zakura
+    };
+    config
 }
 
-/// Checks one bootstrap peer, `node_id@ip:port`, the way `zakura-network` 15.0.0
-/// reads it: split at the first `@`, a node id in `zakura-quic`'s text form, then
-/// a socket address.
-///
-/// The endpoint skips an entry it cannot read with only a warning, and starts
-/// anyway, so an entry that fails here would otherwise go unnoticed.
-pub fn check_bootstrap_peer(entry: &str) -> Result<(), BoxError> {
+/// Reads one bootstrap peer, `node_id@ip:port`: a node id in `zakura-quic`'s text
+/// form, then a socket address.
+pub fn parse_bootstrap_peer(entry: &str) -> Result<NodeAddr, BoxError> {
     let (node_id, address) = entry.split_once('@').ok_or("expected node_id@ip:port")?;
-    zakura_quic::NodeId::from_str(node_id)
+    let node_id = NodeId::from_str(node_id)
         .map_err(|error| format!("invalid node id {node_id:?}: {error:?}"))?;
-    address
+    let address = address
         .parse::<SocketAddr>()
         .map_err(|error| format!("invalid address {address:?}: {error}"))?;
-    Ok(())
+    Ok(NodeAddr::with_addrs(node_id, [address]))
 }
 
-/// Starts a native endpoint with no header-sync driver, answering peers through `inbound`.
-pub async fn spawn_stateless_endpoint(
-    config: &Config,
-    inbound: Inbound,
+/// Checks one bootstrap peer the way [`spawn_endpoint`] reads it.
+pub fn check_bootstrap_peer(entry: &str) -> Result<(), BoxError> {
+    parse_bootstrap_peer(entry).map(|_| ())
+}
+
+/// Starts a native endpoint that runs `service` and nothing else, and keeps a
+/// dial to each of `bootstrap_peers`, redialed with backoff until shutdown.
+///
+/// This is `ZakuraEndpoint::new`'s endpoint without sync services: no header
+/// sync, no block-sync reactor and no discovery. The node key lives in
+/// `identity_dir`, which must not be a real node's.
+pub fn spawn_endpoint(
+    network: Network,
+    identity_dir: PathBuf,
+    listen_addr: SocketAddr,
+    bootstrap_peers: &[String],
+    service: Arc<dyn Service>,
 ) -> Result<ZakuraEndpoint, BoxError> {
-    spawn_zakura_endpoint_with_services(
-        config,
-        move |supervisor, trace| {
-            Arc::new(LegacyGossipSink::spawn_with_trace(
-                inbound, supervisor, trace,
-            )) as Arc<dyn zakura_network::zakura::Service>
-        },
-        None,
-        Vec::new(),
+    let dials = bootstrap_peers
+        .iter()
+        .map(|entry| parse_bootstrap_peer(entry))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut config = stateless_config(network.clone(), identity_dir, listen_addr);
+    // Fails the start, rather than using a new key each time, when the identity
+    // directory cannot be read or written.
+    config.pin_stable_zakura_identity()?;
+    let secret = config.zakura_secret_key()?;
+    let limits = ZakuraLocalLimits::for_node(&config, &[]);
+    let registry = Arc::new(ServiceRegistry::new(vec![service])?);
+    let quic = QuicEndpoint::bind(
+        secret,
+        &limits.quic_bind_config(vec![listen_addr]),
+        &limits.quic,
+    )?;
+    let supervisor = ZakuraSupervisorHandle::new(config.zakura.max_connections_per_ip());
+    let handler = ZakuraProtocolHandler::new_with_registry_and_trace(
+        supervisor,
+        network.clone(),
+        ZakuraHandshakeConfig::for_network(&network),
+        limits,
+        registry,
+        ZakuraTrace::noop(),
     )
-    .await?
-    .ok_or_else(|| "the config does not run the native stack".into())
+    .with_local_node_id(quic.local_id());
+    quic.serve(handler.clone())?;
+    let endpoint = ZakuraEndpoint::new(quic, handler);
+    for addr in dials {
+        // `ZakuraEndpoint::shutdown` stops these dials.
+        drop(endpoint.spawn_native_dial(addr));
+    }
+    Ok(endpoint)
 }
 
-/// Returns an inbound service that passes native block advertisements to `adverts`.
-///
-/// It serves no inventory: block requests get a missing answer, and other requests
-/// get `Nil`. A full `adverts` channel drops the advertisement and counts it in
-/// `stats`.
-///
-/// Every block advertisement is answered with an error, whatever its source, and
-/// only one from an authenticated native peer is queued. After a successful answer
-/// the endpoint marks the hash seen for ten minutes, which drops every later
-/// advertisement of it from any peer, and re-advertises the hash to its other
-/// peers. This node cannot serve the block, and a failed fetch must leave a later
-/// advertisement free to arrive. An instant error does neither: the endpoint only
-/// logs it at debug level.
-///
-/// In `zakura-network` 15.0.0 the gossip sink builds every advertisement with a
-/// native source, so the other case is not expected; it is refused all the same.
-pub fn advert_inbound(adverts: mpsc::Sender<NativeAdvert>, stats: Arc<NativeStats>) -> Inbound {
-    BoxCloneService::new(tower::service_fn(move |request: Request| {
-        let adverts = adverts.clone();
-        let stats = Arc::clone(&stats);
-        async move {
-            let Request::AdvertiseBlock(advert, source) = &request else {
-                return Ok(missing_or_nil(&request));
-            };
-            if let Some(source @ PeerSource::Zakura(_)) = source {
-                stats.adverts_received.fetch_add(1, Ordering::Relaxed);
-                let queued = adverts.try_send(NativeAdvert {
-                    hash: advert.hash,
-                    source: source.clone(),
-                });
-                if queued.is_err() {
-                    stats.adverts_dropped.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-            Err::<Response, BoxError>(ADVERT_NOT_SEEN.into())
-        }
-    }))
+/// The one open block request on a session.
+struct OpenRequest {
+    height: block::Height,
+    hash: block::Hash,
+    reply: oneshot::Sender<Result<Vec<u8>, BoxError>>,
 }
 
-/// The error a native advertisement is answered with; see [`advert_inbound`].
-pub const ADVERT_NOT_SEEN: &str =
-    "advertisement taken without marking it seen: this node does not serve blocks";
+/// One admitted stream-6 session.
+struct ClientSession {
+    conn_id: ZakuraConnId,
+    session_id: u64,
+    send: FramedSend,
+    /// The highest tip this session announced.
+    tip: Option<block::Height>,
+    /// The request still waiting for its block.
+    request: Option<OpenRequest>,
+    /// The height of an answered request whose end of range has not come yet.
+    ending: Option<block::Height>,
+}
 
-/// Answers a block request with every hash missing, and anything else with `Nil`.
-pub fn missing_or_nil(request: &Request) -> Response {
-    match request {
-        Request::BlocksByHash(hashes) | Request::BlocksByHashFrom { hashes, .. } => {
-            Response::Blocks(
-                hashes
-                    .iter()
-                    .copied()
-                    .map(InventoryResponse::Missing)
-                    .collect(),
-            )
-        }
-        _ => Response::Nil,
+impl ClientSession {
+    fn is(&self, conn_id: ZakuraConnId, session_id: u64) -> bool {
+        self.conn_id == conn_id && self.session_id == session_id
     }
 }
 
-/// Fetches the advertised block and returns its serialized bytes.
-///
-/// `zakura-network` asks the advertising peer first and, if it answers missing or
-/// fails, up to two other connected peers, inbound and discovered ones included. A
-/// peer that answers missing is not penalised. A block that was not requested is
-/// rejected and its sender disconnected; the hash check here repeats that check.
-///
-/// The response carries a decoded block, not the bytes the peer sent, so the bytes
-/// returned here are a re-serialization. The decoded block and this serialization
-/// both exist in memory before [`run_fetcher`] checks the size.
-pub async fn fetch_block(
-    endpoint: &ZakuraEndpoint,
-    advert: &NativeAdvert,
-) -> Result<Vec<u8>, BoxError> {
-    let mut requests = LegacyRequestAdapter::new(endpoint.supervisor());
-    let response = requests
-        .ready()
-        .await?
-        .call(Request::BlocksByHashFrom {
-            hashes: IndexSet::from([advert.hash]),
-            source: advert.source.clone(),
-        })
-        .await?;
+/// What a stream-6 frame from a peer comes to.
+#[derive(Debug)]
+enum Inbound {
+    /// Nothing more to do.
+    Nothing,
+    /// A new tip.
+    Advert(NativeAdvert),
+    /// Answer a request with `RangeUnavailable`.
+    Refuse {
+        start_height: block::Height,
+        count: u32,
+    },
+    /// The peer broke the protocol: close its connection.
+    Close(&'static str),
+}
 
-    let Response::Blocks(blocks) = response else {
-        return Err("the peer answered a block request with another response".into());
-    };
-    match blocks.into_iter().next() {
-        Some(InventoryResponse::Available((block, _))) if block.hash() == advert.hash => {
-            Ok(block.zcash_serialize_to_vec()?)
+struct TipClientInner {
+    adverts: mpsc::Sender<NativeAdvert>,
+    stats: Arc<NativeStats>,
+    sessions: Mutex<HashMap<ZakuraPeerId, ClientSession>>,
+}
+
+/// The stream-6 client: takes each peer's tip announcements and asks that peer
+/// for those blocks.
+#[derive(Clone)]
+pub struct TipClient {
+    inner: Arc<TipClientInner>,
+}
+
+impl std::fmt::Debug for TipClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TipClient")
+            .field("sessions", &lock(&self.inner.sessions).len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TipClient {
+    /// A client that queues new tips on `adverts` and counts them in `stats`.
+    pub fn new(adverts: mpsc::Sender<NativeAdvert>, stats: Arc<NativeStats>) -> Self {
+        Self {
+            inner: Arc::new(TipClientInner {
+                adverts,
+                stats,
+                sessions: Mutex::new(HashMap::new()),
+            }),
         }
-        Some(InventoryResponse::Available((block, _))) => Err(format!(
-            "the peer returned block {} for {}",
-            block.hash(),
-            advert.hash
-        )
-        .into()),
-        Some(InventoryResponse::Missing(hash)) => {
-            Err(format!("the peer is missing block {hash}").into())
+    }
+
+    /// The number of peers with an open block-sync session.
+    pub fn sessions(&self) -> usize {
+        lock(&self.inner.sessions).len()
+    }
+
+    /// Asks the peer that announced `advert` for that block and returns the bytes
+    /// it sent, once they decode to a block that hashes to the announced hash.
+    ///
+    /// Each peer has at most one request open. A session that closes fails its
+    /// open request.
+    pub async fn fetch(&self, advert: &NativeAdvert) -> Result<Vec<u8>, BoxError> {
+        let PeerSource::Zakura(peer) = &advert.source else {
+            return Err("only a native peer can be asked for a block".into());
+        };
+        let (reply, answer) = oneshot::channel();
+        let send = {
+            let mut sessions = lock(&self.inner.sessions);
+            let session = sessions
+                .get_mut(peer)
+                .ok_or("the peer has no block-sync session")?;
+            if session.request.is_some() {
+                return Err("the peer still has a block request open".into());
+            }
+            session.request = Some(OpenRequest {
+                height: advert.height,
+                hash: advert.hash,
+                reply,
+            });
+            session.send.clone()
+        };
+        let frame = BlockSyncMessage::GetBlocks {
+            start_height: advert.height,
+            count: 1,
         }
-        None => Err("the peer returned no block".into()),
+        .encode_frame()?;
+        if send.send(frame).await.is_err() {
+            return Err("the block-sync session closed".into());
+        }
+        answer
+            .await
+            .map_err(|_| "the block-sync session closed before the block came")?
+    }
+
+    /// Queues `advert` for the fetcher and counts it, or drops and counts it when
+    /// the queue is full.
+    fn queue(&self, advert: NativeAdvert) {
+        self.inner
+            .stats
+            .adverts_received
+            .fetch_add(1, Ordering::Relaxed);
+        if self.inner.adverts.try_send(advert).is_err() {
+            self.inner
+                .stats
+                .adverts_dropped
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Works out what one frame from `peer`'s session comes to.
+    fn on_frame(
+        &self,
+        peer: &ZakuraPeerId,
+        conn_id: ZakuraConnId,
+        session_id: u64,
+        frame: Frame,
+    ) -> Inbound {
+        // A block's payload is its message type, then the block as serialized.
+        let raw = (frame.message_type == u16::from(MSG_BS_BLOCK))
+            .then(|| frame.payload.get(1..).map(<[u8]>::to_vec))
+            .flatten();
+        let Ok(message) = BlockSyncMessage::decode_frame(frame) else {
+            return Inbound::Close("an undecodable block-sync frame");
+        };
+        let mut sessions = lock(&self.inner.sessions);
+        let Some(session) = sessions
+            .get_mut(peer)
+            .filter(|session| session.is(conn_id, session_id))
+        else {
+            return Inbound::Nothing;
+        };
+        match message {
+            BlockSyncMessage::Status(status) => new_tip(&mut session.tip, peer, &status),
+            BlockSyncMessage::GetBlocks {
+                start_height,
+                count,
+            } => Inbound::Refuse {
+                start_height,
+                count,
+            },
+            BlockSyncMessage::Block(block) => {
+                let Some(request) = session.request.take() else {
+                    return Inbound::Close("a block that was not requested");
+                };
+                session.ending = Some(request.height);
+                let answer = match raw {
+                    Some(raw) if block.hash() == request.hash => Ok(raw),
+                    _ => Err(format!(
+                        "the peer returned block {} at height {:?} for {}",
+                        block.hash(),
+                        request.height,
+                        request.hash
+                    )
+                    .into()),
+                };
+                let _ = request.reply.send(answer);
+                Inbound::Nothing
+            }
+            BlockSyncMessage::BlocksDone { start_height, .. }
+            | BlockSyncMessage::RangeUnavailable { start_height, .. } => {
+                if session.ending == Some(start_height) {
+                    session.ending = None;
+                    return Inbound::Nothing;
+                }
+                match session.request.take() {
+                    Some(request) if request.height == start_height => {
+                        let _ = request.reply.send(Err(format!(
+                            "the peer did not return block {} at height {:?}",
+                            request.hash, request.height
+                        )
+                        .into()));
+                        Inbound::Nothing
+                    }
+                    _ => Inbound::Close("the end of a range that was not requested"),
+                }
+            }
+        }
+    }
+
+    async fn run_session(
+        self,
+        peer: ZakuraPeerId,
+        conn_id: ZakuraConnId,
+        session_id: u64,
+        mut recv: FramedRecv,
+        send: FramedSend,
+        close: impl Fn() + Send,
+    ) {
+        while let Some(frame) = recv.recv().await {
+            match self.on_frame(&peer, conn_id, session_id, frame) {
+                Inbound::Nothing => {}
+                Inbound::Advert(advert) => self.queue(advert),
+                Inbound::Refuse {
+                    start_height,
+                    count,
+                } => {
+                    let refusal = BlockSyncMessage::RangeUnavailable {
+                        start_height,
+                        count,
+                    };
+                    let Ok(frame) = refusal.encode_frame() else {
+                        close();
+                        break;
+                    };
+                    if send.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+                Inbound::Close(reason) => {
+                    tracing::warn!(?peer, reason, "closing a Zakura native connection");
+                    close();
+                    break;
+                }
+            }
+        }
+        self.end_session(&peer, conn_id, session_id);
+    }
+
+    /// Forgets `peer`'s session if it is still this one. Dropping the session
+    /// fails its open request.
+    fn end_session(&self, peer: &ZakuraPeerId, conn_id: ZakuraConnId, session_id: u64) {
+        let mut sessions = lock(&self.inner.sessions);
+        if sessions
+            .get(peer)
+            .is_some_and(|session| session.is(conn_id, session_id))
+        {
+            sessions.remove(peer);
+        }
+    }
+}
+
+/// Records a `Status` against `tip`, a session's highest announced tip: a tip
+/// above every earlier one on the session is a new tip.
+fn new_tip(
+    tip: &mut Option<block::Height>,
+    peer: &ZakuraPeerId,
+    status: &BlockSyncStatus,
+) -> Inbound {
+    if tip.is_some_and(|tip| status.servable_high <= tip) {
+        return Inbound::Nothing;
+    }
+    *tip = Some(status.servable_high);
+    Inbound::Advert(NativeAdvert {
+        hash: status.tip_hash,
+        height: status.servable_high,
+        source: PeerSource::Zakura(peer.clone()),
+    })
+}
+
+impl Service for TipClient {
+    fn name(&self) -> &'static str {
+        "sovright-tip-client"
+    }
+
+    fn streams(&self) -> &[Stream] {
+        &BLOCK_SYNC_STREAMS
+    }
+
+    fn session_policy(&self) -> SessionPolicy {
+        block_sync_session_policy()
+    }
+
+    fn owns_connection_for_peer(&self, peer: &ZakuraPeerId, conn_id: ZakuraConnId) -> bool {
+        lock(&self.inner.sessions)
+            .get(peer)
+            .is_some_and(|session| session.conn_id == conn_id)
+    }
+
+    fn add_peer(&self, mut peer: Peer) {
+        let Some((session_id, version, recv, send)) =
+            peer.take_versioned_stream_with_session_id(ZAKURA_STREAM_BLOCK_SYNC)
+        else {
+            return;
+        };
+        let connection = peer.cancel_token();
+        if version != ZAKURA_REGULATED_BLOCK_SYNC_STREAM_VERSION {
+            connection.cancel();
+            return;
+        }
+        let id = peer.id.clone();
+        let conn_id = peer.conn_id;
+        // A session it replaces is dropped, which fails that session's request.
+        lock(&self.inner.sessions).insert(
+            id.clone(),
+            ClientSession {
+                conn_id,
+                session_id,
+                send: send.clone(),
+                tip: None,
+                request: None,
+                ending: None,
+            },
+        );
+        let client = self.clone();
+        let session_ended = peer.service_cancel_token();
+        tokio::spawn(async move {
+            let close = {
+                let connection = connection.clone();
+                move || connection.cancel()
+            };
+            tokio::select! {
+                () = session_ended.cancelled() => client.end_session(&id, conn_id, session_id),
+                () = client.clone().run_session(id.clone(), conn_id, session_id, recv, send, close) => {}
+            }
+        });
+    }
+
+    fn remove_peer(&self, peer: &ZakuraPeerId, conn_id: ZakuraConnId) {
+        let mut sessions = lock(&self.inner.sessions);
+        if sessions
+            .get(peer)
+            .is_some_and(|session| session.conn_id == conn_id)
+        {
+            sessions.remove(peer);
+        }
     }
 }
 
@@ -584,13 +892,13 @@ impl NativeNetwork {
 pub struct NativeSourceConfig {
     /// The network to join.
     pub network: NativeNetwork,
-    /// Holds the node key and discovery sequence file. Must not be a real node's
+    /// Holds the node key. Must not be a real node's
     /// identity directory.
     pub identity_dir: PathBuf,
     /// UDP address the endpoint binds.
     pub listen_addr: SocketAddr,
-    /// Peers dialed at start, as `node_id@ip:port`. They are not the only peers:
-    /// discovery may dial others and any peer may connect; see the module docs.
+    /// Peers dialed and redialed, as `node_id@ip:port`. They are the only peers
+    /// dialed, but any peer may connect; see the module docs.
     pub bootstrap_peers: Vec<String>,
     /// Queue, concurrency and size bounds.
     pub limits: SourceLimits,
@@ -623,24 +931,21 @@ impl NativeSource {
         }
         let stats = Arc::new(NativeStats::default());
         let (advert_tx, advert_rx) = mpsc::channel(limits.advert_queue);
-        let endpoint = spawn_stateless_endpoint(
-            &stateless_config(
-                config.network.zakura(),
-                config.identity_dir,
-                config.listen_addr,
-                config.bootstrap_peers,
-            ),
-            advert_inbound(advert_tx, Arc::clone(&stats)),
-        )
-        .await?;
+        let client = TipClient::new(advert_tx, Arc::clone(&stats));
+        let endpoint = spawn_endpoint(
+            config.network.zakura(),
+            config.identity_dir,
+            config.listen_addr,
+            &config.bootstrap_peers,
+            Arc::new(client.clone()),
+        )?;
 
         let (fetched_tx, fetched_rx) = mpsc::channel(limits.body_slots());
-        let fetch_endpoint = endpoint.clone();
         let fetcher = SupervisedTask::spawn(run_fetcher(
             advert_rx,
             move |advert: NativeAdvert| {
-                let endpoint = fetch_endpoint.clone();
-                async move { fetch_block(&endpoint, &advert).await }
+                let client = client.clone();
+                async move { client.fetch(&advert).await }
             },
             fetched_tx,
             limits,
@@ -668,8 +973,8 @@ impl NativeSource {
         &self.endpoint
     }
 
-    /// Resolves when the fetcher ends before [`Self::shutdown`]. It returns only
-    /// when the endpoint drops its inbound service, so any end is unexpected.
+    /// Resolves when the fetcher ends before [`Self::shutdown`]. The source holds
+    /// the advert queue's sender for as long as it runs, so any end is a crash.
     pub async fn fetcher_ended(&mut self) -> Result<(), JoinError> {
         self.fetcher.ended().await
     }
@@ -683,11 +988,9 @@ impl NativeSource {
     /// Stops fetching, then shuts the endpoint down.
     ///
     /// The fetcher is aborted and awaited, which aborts the fetches in flight, so no
-    /// fetch starts afterwards. `ZakuraEndpoint::shutdown` then stops the dial and
-    /// discovery loops, closes every native connection and stops accepting new
-    /// ones. Tasks that `zakura-network` spawns detached, such as the gossip sink's
-    /// worker and the per-session readers, are not awaited: they end when their
-    /// connection or their last input closes.
+    /// fetch starts afterwards. `ZakuraEndpoint::shutdown` then stops the dials,
+    /// closes every native connection and stops accepting new ones. The detached
+    /// per-session readers are not awaited: they end when their session closes.
     pub async fn shutdown(mut self) {
         self.fetcher.stop().await;
         self.endpoint.shutdown().await;
@@ -725,6 +1028,7 @@ mod tests {
     fn advert_from(byte: u8, source: u8) -> NativeAdvert {
         NativeAdvert {
             hash: block::Hash([byte; 32]),
+            height: block::Height(u32::from(byte)),
             source: peer(source),
         }
     }
@@ -755,16 +1059,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    async fn advertise(inbound: &mut Inbound, request: Request) -> BoxError {
-        inbound
-            .ready()
-            .await
-            .expect("the inbound service is always ready")
-            .call(request)
-            .await
-            .expect_err("a block advertisement is never marked seen")
-    }
-
     /// A fetch that counts its calls and returns `bytes`.
     fn counting_fetch(
         calls: Arc<AtomicUsize>,
@@ -780,16 +1074,10 @@ mod tests {
     async fn a_full_advert_queue_drops_and_counts() {
         let stats = Arc::new(NativeStats::default());
         let (tx, mut rx) = mpsc::channel(1);
-        let mut inbound = advert_inbound(tx, Arc::clone(&stats));
+        let client = TipClient::new(tx, Arc::clone(&stats));
 
         for byte in 1..=3 {
-            let advert = advert(byte);
-            let answer = advertise(
-                &mut inbound,
-                Request::AdvertiseBlock(advert.hash.into(), Some(advert.source)),
-            )
-            .await;
-            assert_eq!(answer.to_string(), ADVERT_NOT_SEEN);
+            client.queue(advert(byte));
         }
 
         assert_eq!(stats.adverts_received.load(Ordering::Relaxed), 3);
@@ -801,25 +1089,71 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    /// Review finding 3: an advertisement without a native source gets the same
-    /// error, never the success answer, and is not queued.
-    #[tokio::test]
-    async fn a_non_native_or_unsourced_advert_is_refused_and_not_queued() {
-        let stats = Arc::new(NativeStats::default());
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut inbound = advert_inbound(tx, Arc::clone(&stats));
-        let hash = block::Hash([7; 32]);
-        let legacy = PeerSource::LegacySocket("127.0.0.1:8233".parse().unwrap());
-
-        for source in [None, Some(legacy)] {
-            let answer =
-                advertise(&mut inbound, Request::AdvertiseBlock(hash.into(), source)).await;
-            assert_eq!(answer.to_string(), ADVERT_NOT_SEEN);
+    fn status(height: u32, byte: u8) -> BlockSyncStatus {
+        BlockSyncStatus {
+            servable_low: block::Height(1),
+            servable_high: block::Height(height),
+            tip_hash: block::Hash([byte; 32]),
+            ..BlockSyncStatus::default()
         }
+    }
 
-        assert!(rx.try_recv().is_err(), "nothing was queued");
-        assert_eq!(stats.adverts_received.load(Ordering::Relaxed), 0);
-        assert_eq!(stats.adverts_dropped.load(Ordering::Relaxed), 0);
+    /// A session's first `Status` is a tip, and so is each later one that raises
+    /// it. A repeated, equal or lower tip is not.
+    #[test]
+    fn only_a_raised_tip_is_an_advert() {
+        let id = ZakuraPeerId::new([4; 32]).expect("32 bytes is a valid peer id");
+        let mut tip = None;
+        let mut adverts = Vec::new();
+        for (height, byte) in [(10, 1), (10, 1), (10, 2), (9, 3), (11, 4), (13, 5)] {
+            match new_tip(&mut tip, &id, &status(height, byte)) {
+                Inbound::Advert(advert) => adverts.push((advert.height.0, advert.hash.0[0])),
+                Inbound::Nothing => {}
+                other => panic!("a status came to {other:?}"),
+            }
+        }
+        assert_eq!(adverts, [(10, 1), (11, 4), (13, 5)]);
+        assert_eq!(tip, Some(block::Height(13)));
+    }
+
+    #[tokio::test]
+    async fn a_peer_without_a_session_is_not_asked() {
+        let (tx, _rx) = mpsc::channel(1);
+        let client = TipClient::new(tx, Arc::new(NativeStats::default()));
+        let error = client
+            .fetch(&advert(1))
+            .await
+            .expect_err("no session to ask");
+        assert!(
+            error.to_string().contains("no block-sync session"),
+            "{error}"
+        );
+
+        let legacy = NativeAdvert {
+            source: PeerSource::LegacySocket("127.0.0.1:8233".parse().unwrap()),
+            ..advert(1)
+        };
+        let error = client.fetch(&legacy).await.expect_err("not a native peer");
+        assert!(error.to_string().contains("only a native peer"), "{error}");
+    }
+
+    /// An identity directory that cannot hold the node key fails the start,
+    /// instead of giving the source a new key each time.
+    #[tokio::test]
+    async fn an_unusable_identity_directory_fails_the_start() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let not_a_dir = dir.path().join("file");
+        std::fs::write(&not_a_dir, b"not a directory").expect("the file is written");
+        let (tx, _rx) = mpsc::channel(1);
+        let client = TipClient::new(tx, Arc::new(NativeStats::default()));
+        let started = spawn_endpoint(
+            Network::Mainnet,
+            not_a_dir,
+            "127.0.0.1:0".parse().unwrap(),
+            &[],
+            Arc::new(client),
+        );
+        assert!(started.is_err(), "the start fails");
     }
 
     #[tokio::test]

@@ -249,6 +249,12 @@ impl TemplateValidator {
         if data.len() < 4 {
             return Err("transaction too short".into());
         }
+        // v5, v6 and v7 lay out their parts differently from v4; read them in full.
+        if zcash_coinbase::versioned::is_versioned_tx(data) {
+            return zcash_coinbase::versioned::read(data)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+        }
 
         let mut cursor = 0usize;
         let version = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
@@ -309,7 +315,15 @@ impl TemplateValidator {
         zcash_pool_common::read_compact_size(data, cursor).map_err(|e| e.to_string())
     }
 
+    /// The txid a block's merkle tree commits to: the ZIP 244 digest for v5,
+    /// v6 and v7, double SHA-256 before that. Callers parse the transaction
+    /// first; bytes that do not parse fall back to double SHA-256, which never
+    /// matches a real v5+ txid.
     pub(crate) fn compute_txid(data: &[u8]) -> [u8; 32] {
+        zcash_coinbase::versioned::txid(data).unwrap_or_else(|_| Self::sha256d(data))
+    }
+
+    fn sha256d(data: &[u8]) -> [u8; 32] {
         let hash1 = Sha256::digest(data);
         let hash2 = Sha256::digest(hash1);
         let mut txid = [0u8; 32];
@@ -348,7 +362,7 @@ impl TemplateValidator {
                 let mut data = [0u8; 64];
                 data[..32].copy_from_slice(&left);
                 data[32..].copy_from_slice(&right);
-                next.push(Self::compute_txid(&data));
+                next.push(Self::sha256d(&data));
                 i += 2;
             }
             layer = next;
@@ -651,5 +665,64 @@ mod tests {
             }
             _ => panic!("Expected NeedTransactions for partial known txids"),
         }
+    }
+
+    /// Zebra v6.2.0's mainnet template coinbase (v5) and Zakura's ZIP 248
+    /// v7 coinbase test vector, shared with other crates' tests.
+    fn zebra_v5_coinbase() -> Vec<u8> {
+        let snapshot: serde_json::Value = serde_json::from_str(include_str!(
+            "../../zcash-template-provider/tests/fixtures/zebra-6.2.0-getblocktemplate-mainnet_10.json"
+        ))
+        .unwrap();
+        hex::decode(snapshot["coinbasetxn"]["data"].as_str().unwrap()).unwrap()
+    }
+
+    fn zakura_v7_vector(index: usize) -> Vec<u8> {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sovright-relay/tests/fixtures/zakura_v7_vectors.json"
+        ))
+        .unwrap();
+        hex::decode(vectors["vectors"][index]["tx"].as_str().unwrap()).unwrap()
+    }
+
+    fn literal(hex_str: &str) -> [u8; 32] {
+        hex::decode(hex_str).unwrap().try_into().unwrap()
+    }
+
+    #[test]
+    fn v5_coinbase_txid_and_merkle_root_match_zebra() {
+        let coinbase = zebra_v5_coinbase();
+        TemplateValidator::parse_transaction(&coinbase).unwrap();
+        // Zebra's coinbase hash and merkleroot, internal order.
+        let txid = literal("8a3e898f9107c5686398af44e4227a546b8278950701ef1f4352ba6a7dc8d40d");
+        assert_eq!(TemplateValidator::compute_txid(&coinbase), txid);
+        assert_eq!(
+            TemplateValidator::compute_merkle_root(&coinbase, &[]),
+            Some(txid)
+        );
+    }
+
+    #[test]
+    fn v7_transactions_parse_and_use_their_digest_txid() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sovright-relay/tests/fixtures/zakura_v7_vectors.json"
+        ))
+        .unwrap();
+        for (index, vector) in vectors["vectors"].as_array().unwrap().iter().enumerate() {
+            let tx = zakura_v7_vector(index);
+            TemplateValidator::parse_transaction(&tx)
+                .unwrap_or_else(|e| panic!("vector {index}: {e}"));
+            assert_eq!(
+                TemplateValidator::compute_txid(&tx),
+                literal(vector["txid"].as_str().unwrap()),
+                "vector {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_v7_transaction_is_rejected() {
+        let tx = zakura_v7_vector(4);
+        assert!(TemplateValidator::parse_transaction(&tx[..tx.len() - 1]).is_err());
     }
 }
