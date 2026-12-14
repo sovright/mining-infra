@@ -15,11 +15,7 @@ thiserror.workspace = true
 tracing.workspace = true
 zcash_primitives.workspace = true
 zcash_protocol.workspace = true
-
-[features]
-# Real NU7 coinbase vectors for other crates' tests.
-test-support = []
+zcash_transparent.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-zcash-pool-common = { path = "../zcash-pool-common", features = ["test-support"] }

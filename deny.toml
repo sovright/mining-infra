@@ -24,11 +24,11 @@ ignore = [
     # 0.4.20. Clear this by upgrading the opentelemetry stack.
     { id = "RUSTSEC-2026-0258", reason = "h2 0.3 has no fix; servers are HTTP/1-only, h2 0.3 remains only in the OTLP client to our own collector" },
     # chrono is unmaintained and the advisory lists no safe upgrade. No
-    # workspace crate uses it directly: it arrives only through the NU8-pinned
-    # Zakura crates zakura-chain 14, zakura-header-chain 5.2 and
-    # zakura-network 15. Zebra ignores the same advisory. Clear this once
-    # Zakura moves off chrono.
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade; it reaches the tree only through the pinned Zakura NU8 crates" },
+    # workspace crate uses it directly: it arrives only through the pinned
+    # Zakura 1.10 crates (zakura-chain 17.2), which build only with the
+    # off-by-default `zakura-native` feature. Zebra ignores the same advisory.
+    # Clear this once Zakura moves off chrono.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade; it reaches the tree only through the pinned Zakura 1.10 crates behind the zakura-native feature" },
 ]
 
 # ── Licenses ─────────────────────────────────────────────────────────────────
@@ -71,19 +71,11 @@ highlight = "all"
 deny = []
 
 # ── Sources ──────────────────────────────────────────────────────────────────
-# Every dependency resolves from crates.io or a path in this repository, with
-# one exception: zakura-quic is patched from the erenyegit/zakura fork (see
-# the root Cargo.toml), and brings zakura-rt from the same repository. No
-# alternate registries. The vendored reed-solomon-erasure is a path
-# dependency (vendor/).
-#
-# The allow-git entry permits the erenyegit/zakura repository as a whole:
-# cargo-deny matches the host and path, not the commit. Cargo pins the
-# commit (`rev` in Cargo.toml, recorded in Cargo.lock).
-# required-git-spec = "rev" applies to every git source, not only this one.
+# Every dependency resolves from crates.io or a path in this repository. No
+# git dependencies and no alternate registries. The vendored
+# reed-solomon-erasure is a path dependency (vendor/).
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/erenyegit/zakura"]
-required-git-spec = "rev"
+allow-git = []
