@@ -7,6 +7,12 @@ criteria = "safe-to-deploy"
 delta = "1.2.2 -> 1.2.3"
 notes = "Reviewed the Serializer::for_suffix change and package metadata. An oversized start position is clamped to the target length. Valid positions retain their previous behavior."
 
+[[audits.num-bigint]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.5 -> 0.4.8"
+notes = "Review used AI-assisted source analysis and x86_64 test results. Upstream tests passed. The review covered BigDigits, Burnikel-Ziegler division and x86 register changes. No 32-bit or x32 build was tested. Inline reserve can overflow for an extreme additional value; no reachable caller was identified."
+
 [[audits.pin-project-lite]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
