@@ -7,6 +7,12 @@ criteria = "safe-to-deploy"
 delta = "1.2.2 -> 1.2.3"
 notes = "Reviewed the Serializer::for_suffix change and package metadata. An oversized start position is clamped to the target length. Valid positions retain their previous behavior."
 
+[[audits.url]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.5.7 -> 2.5.9"
+notes = "Reviewed changes to blob origins, host and path encoding, file URL handling, port parsing, and serde dependencies. The file-root regression test covers behavior. Performance on long paths was not measured."
+
 [[audits.zcash_encoding]]
 who = "Claude <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
