@@ -87,61 +87,58 @@ pub(crate) mod upstream {
 }
 
 /// Conversions impls between `BitVec<N>` and `__mNi` types.
+///
+/// These are plain byte copies (`transmute` of a byte array), so they execute
+/// no SIMD instruction and need no CPU feature check.
 #[hax_lib::exclude]
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod conversions {
-    use super::upstream::{
-        __m128i, __m256, __m256i, _mm256_castps_si256, _mm256_castsi256_ps, _mm256_loadu_si256,
-        _mm256_storeu_si256, _mm_loadu_si128, _mm_storeu_si128,
-    };
+    use super::upstream::{__m128i, __m256, __m256i};
     use super::BitVec;
 
     impl From<BitVec<256>> for __m256i {
         fn from(bv: BitVec<256>) -> __m256i {
-            let bv: &[u8] = &bv.to_vec()[..];
-            unsafe { _mm256_loadu_si256(bv.as_ptr() as *const _) }
+            let bv: [u8; 32] = bv.to_vec().try_into().unwrap();
+            // SAFETY: `__m256i` is 32 bytes of plain data; every bit pattern is valid.
+            unsafe { core::mem::transmute::<[u8; 32], __m256i>(bv) }
         }
     }
     impl From<BitVec<256>> for __m256 {
         fn from(bv: BitVec<256>) -> __m256 {
-            let bv: &[u8] = &bv.to_vec()[..];
-            unsafe { _mm256_castsi256_ps(_mm256_loadu_si256(bv.as_ptr() as *const _)) }
+            let bv: [u8; 32] = bv.to_vec().try_into().unwrap();
+            // SAFETY: `__m256` is 32 bytes of plain data; every bit pattern is valid.
+            unsafe { core::mem::transmute::<[u8; 32], __m256>(bv) }
         }
     }
 
     impl From<BitVec<128>> for __m128i {
         fn from(bv: BitVec<128>) -> __m128i {
-            let slice: &[u8] = &bv.to_vec()[..];
-            unsafe { _mm_loadu_si128(slice.as_ptr() as *const __m128i) }
+            let bv: [u8; 16] = bv.to_vec().try_into().unwrap();
+            // SAFETY: `__m128i` is 16 bytes of plain data; every bit pattern is valid.
+            unsafe { core::mem::transmute::<[u8; 16], __m128i>(bv) }
         }
     }
 
     impl From<__m256i> for BitVec<256> {
         fn from(vec: __m256i) -> BitVec<256> {
-            let mut v = [0u8; 32];
-            unsafe {
-                _mm256_storeu_si256(v.as_mut_ptr() as *mut _, vec);
-            }
+            // SAFETY: `__m256i` and `[u8; 32]` have the same size; every bit pattern is valid.
+            let v = unsafe { core::mem::transmute::<__m256i, [u8; 32]>(vec) };
             BitVec::from_slice(&v[..], 8)
         }
     }
 
     impl From<__m256> for BitVec<256> {
         fn from(vec: __m256) -> BitVec<256> {
-            let mut v = [0u8; 32];
-            unsafe {
-                _mm256_storeu_si256(v.as_mut_ptr() as *mut _, _mm256_castps_si256(vec));
-            }
+            // SAFETY: `__m256` and `[u8; 32]` have the same size; every bit pattern is valid.
+            let v = unsafe { core::mem::transmute::<__m256, [u8; 32]>(vec) };
             BitVec::from_slice(&v[..], 8)
         }
     }
 
     impl From<__m128i> for BitVec<128> {
         fn from(vec: __m128i) -> BitVec<128> {
-            let mut v = [0u8; 16];
-            unsafe {
-                _mm_storeu_si128(v.as_mut_ptr() as *mut _, vec);
-            }
+            // SAFETY: `__m128i` and `[u8; 16]` have the same size; every bit pattern is valid.
+            let v = unsafe { core::mem::transmute::<__m128i, [u8; 16]>(vec) };
             BitVec::from_slice(&v[..], 8)
         }
     }
@@ -689,8 +686,13 @@ pub mod avx2 {
     }
 
     /// [Intel Documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_storeu_si128)
+    ///
+    /// # Safety
+    ///
+    /// `output` must be valid for writes of one `__m128i` and properly aligned,
+    /// as for the `core::arch` intrinsic of the same name.
     #[hax_lib::exclude]
-    pub fn _mm_storeu_si128(output: *mut __m128i, a: __m128i) {
+    pub unsafe fn _mm_storeu_si128(output: *mut __m128i, a: __m128i) {
         // This is equivalent to `*output = a`
         let mut out = [0u8; 128];
         extra::mm_storeu_bytes_si128(&mut out, a);
