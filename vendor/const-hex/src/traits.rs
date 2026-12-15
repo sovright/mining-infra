@@ -234,8 +234,14 @@ impl FromHex for Vec<i8> {
 
     #[inline]
     fn from_hex<T: AsRef<[u8]>>(hex: T) -> Result<Self, Self::Error> {
-        // SAFETY: transmuting `u8` to `i8` is safe.
-        crate::decode(hex.as_ref()).map(|vec| unsafe { core::mem::transmute::<Vec<u8>, Self>(vec) })
+        crate::decode(hex.as_ref()).map(|vec| {
+            let mut vec = core::mem::ManuallyDrop::new(vec);
+            let (ptr, len, cap) = (vec.as_mut_ptr(), vec.len(), vec.capacity());
+            // SAFETY: `ptr`, `len` and `cap` come from a `Vec<u8>` that is never
+            // dropped; `i8` has the same size and alignment as `u8`, and every
+            // bit pattern is a valid `i8`.
+            unsafe { Vec::from_raw_parts(ptr.cast::<i8>(), len, cap) }
+        })
     }
 }
 

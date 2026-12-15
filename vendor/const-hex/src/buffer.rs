@@ -213,8 +213,12 @@ impl<const N: usize, const PREFIX: bool> Buffer<N, PREFIX> {
     /// If `LEN` does not equal `Self::LEN`.
     ///
     /// See [`as_byte_array`](Buffer::as_byte_array) for more information.
+    ///
+    /// # Safety
+    ///
+    /// See [`as_mut_bytes`](Buffer::as_mut_bytes).
     #[inline]
-    pub fn as_mut_byte_array<const LEN: usize>(&mut self) -> &mut [u8; LEN] {
+    pub unsafe fn as_mut_byte_array<const LEN: usize>(&mut self) -> &mut [u8; LEN] {
         maybe_const_assert!(LEN == Self::LEN, "`LEN` must be equal to `Self::LEN`");
         // SAFETY: [u16; N] is layout-compatible with [u8; N * 2].
         unsafe { &mut *self.as_mut_ptr().cast::<[u8; LEN]>() }
