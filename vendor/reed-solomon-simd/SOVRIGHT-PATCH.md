@@ -2,8 +2,9 @@
 
 This is the crates.io package `reed-solomon-simd` 3.1.0 (package sha256
 `cffef0520d30fbd4151fb20e262947ae47fb0ab276a744a19b6398438105a072`, upstream git `df1b4fee`). The workspace uses it through
-`[patch.crates-io]` in the root `Cargo.toml`. The version is unchanged, so the
-patch applies to the existing requirements.
+`[patch.crates-io]` in the root `Cargo.toml`. The version is `3.1.0+sovright.1`:
+Cargo ignores build metadata when matching requirements, so the patch applies
+to the existing requirements.
 
 The first commit adds the package unmodified. The commit after it applies the
 change below and adds this file.
@@ -39,6 +40,13 @@ the build.
 `supply-chain/config.toml` sets `audit-as-crates-io = true` for this crate, so
 cargo vet checks it like a crates.io dependency instead of skipping it as
 first-party code.
+
+cargo vet compares versions including build metadata, so an audit of crates.io
+`reed-solomon-simd` 3.1.0 does not cover `3.1.0+sovright.1`, and the reverse.
+cargo vet cannot download `3.1.0+sovright.1` from crates.io (`inspect` and
+`diff` fail with HTTP 404), so review this directory and its git history
+instead. cargo vet does not notice changes to this directory that keep the same
+version.
 
 ## Dropping the patch
 

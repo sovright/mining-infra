@@ -89,7 +89,9 @@ zakura-rt = { git = "https://github.com/erenyegit/zakura.git", rev = "e837831b26
 
 # Seven crates.io dependencies with local fixes. Each vendor/<name> holds the
 # unmodified .crate contents in one commit and the fix in the next; see its
-# SOVRIGHT-PATCH.md. Versions are unchanged. Drop an entry once upstream
+# SOVRIGHT-PATCH.md. Each version carries the build metadata +sovright.1:
+# Cargo ignores it when matching requirements, and cargo vet keeps these
+# versions apart from the crates.io ones. Drop an entry once upstream
 # publishes a fix.
 clang-sys = { path = "vendor/clang-sys" }
 crabgrind = { path = "vendor/crabgrind" }

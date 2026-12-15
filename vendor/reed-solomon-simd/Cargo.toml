@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.82"
 name = "reed-solomon-simd"
-version = "3.1.0"
+version = "3.1.0+sovright.1"
 build = "build.rs"
 include = [
     "/benches",

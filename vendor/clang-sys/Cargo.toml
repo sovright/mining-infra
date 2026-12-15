@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "clang-sys"
-version = "1.9.1"
+version = "1.9.1+sovright.1"
 authors = ["Kyle Mayes <kyle@mayeses.com>"]
 build = "build.rs"
 links = "clang"

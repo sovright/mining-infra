@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "clang-sys"
-version = "1.9.1"
+version = "1.9.1+sovright.1"
 dependencies = [
  "glob",
  "libc",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "const-hex"
-version = "1.20.0"
+version = "1.20.0+sovright.1"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -666,7 +666,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "core-models"
-version = "0.0.7"
+version = "0.0.7+sovright.1"
 dependencies = [
  "hax-lib 0.3.7",
  "pastey",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "crabgrind"
-version = "0.4.0"
+version = "0.4.0+sovright.1"
 dependencies = [
  "bindgen",
  "cc",
@@ -1000,7 +1000,7 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "fixedbitset"
-version = "0.5.9"
+version = "0.5.9+sovright.1"
 
 [[package]]
 name = "fnv"
@@ -2244,7 +2244,7 @@ checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
 name = "minimal-lexical"
-version = "0.2.1"
+version = "0.2.1+sovright.1"
 
 [[package]]
 name = "mio"
@@ -3026,7 +3026,7 @@ dependencies = [
 
 [[package]]
 name = "reed-solomon-simd"
-version = "3.1.0"
+version = "3.1.0+sovright.1"
 dependencies = [
  "cpufeatures 0.2.17",
  "fixedbitset",

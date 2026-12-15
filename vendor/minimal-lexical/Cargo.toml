@@ -12,7 +12,7 @@
 [package]
 edition = "2018"
 name = "minimal-lexical"
-version = "0.2.1"
+version = "0.2.1+sovright.1"
 authors = ["Alex Huszagh <ahuszagh@gmail.com>"]
 exclude = ["assets/*", "ci/*", "docs/*", "etc/*", "fuzz/*", "examples/*", "scripts/*"]
 autoexamples = false

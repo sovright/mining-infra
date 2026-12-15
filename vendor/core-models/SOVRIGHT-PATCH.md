@@ -2,8 +2,9 @@
 
 This is the crates.io package `core-models` 0.0.7 (package sha256
 `ee3344d349528f449816cfa85e558c439bdca5a6d8a738cfb21e69f0b2b1952f`, upstream git `c5fb80f3`). The workspace uses it through
-`[patch.crates-io]` in the root `Cargo.toml`. The version is unchanged, so the
-patch applies to the existing requirements.
+`[patch.crates-io]` in the root `Cargo.toml`. The version is `0.0.7+sovright.1`:
+Cargo ignores build metadata when matching requirements, so the patch applies
+to the existing requirements.
 
 The first commit adds the package unmodified. The commit after it applies the
 change below and adds this file.
@@ -40,6 +41,12 @@ NOTICE file. No source file changes.
 `supply-chain/config.toml` sets `audit-as-crates-io = true` for this crate, so
 cargo vet checks it like a crates.io dependency instead of skipping it as
 first-party code.
+
+cargo vet compares versions including build metadata, so an audit of crates.io
+`core-models` 0.0.7 does not cover `0.0.7+sovright.1`, and the reverse. cargo
+vet cannot download `0.0.7+sovright.1` from crates.io (`inspect` and `diff` fail
+with HTTP 404), so review this directory and its git history instead. cargo vet
+does not notice changes to this directory that keep the same version.
 
 ## Dropping the patch
 

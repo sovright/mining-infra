@@ -2,8 +2,9 @@
 
 This is the crates.io package `const-hex` 1.20.0 (package sha256
 `dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859`, upstream git `ff37dd69`). The workspace uses it through
-`[patch.crates-io]` in the root `Cargo.toml`. The version is unchanged, so the
-patch applies to the existing requirements.
+`[patch.crates-io]` in the root `Cargo.toml`. The version is `1.20.0+sovright.1`:
+Cargo ignores build metadata when matching requirements, so the patch applies
+to the existing requirements.
 
 The first commit adds the package unmodified. The commit after it applies the
 change below and adds this file.
@@ -27,6 +28,12 @@ change below and adds this file.
 `supply-chain/config.toml` sets `audit-as-crates-io = true` for this crate, so
 cargo vet checks it like a crates.io dependency instead of skipping it as
 first-party code.
+
+cargo vet compares versions including build metadata, so an audit of crates.io
+`const-hex` 1.20.0 does not cover `1.20.0+sovright.1`, and the reverse. cargo
+vet cannot download `1.20.0+sovright.1` from crates.io (`inspect` and `diff`
+fail with HTTP 404), so review this directory and its git history instead. cargo
+vet does not notice changes to this directory that keep the same version.
 
 ## Dropping the patch
 

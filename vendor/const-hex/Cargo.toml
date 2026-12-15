@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.85"
 name = "const-hex"
-version = "1.20.0"
+version = "1.20.0+sovright.1"
 authors = ["DaniPopes <57450786+DaniPopes@users.noreply.github.com>"]
 build = false
 exclude = [

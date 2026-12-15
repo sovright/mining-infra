@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.71"
 name = "crabgrind"
-version = "0.4.0"
+version = "0.4.0+sovright.1"
 build = "build.rs"
 exclude = [
     ".gitignore",

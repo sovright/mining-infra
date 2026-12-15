@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "core-models"
-version = "0.0.7"
+version = "0.0.7+sovright.1"
 authors = ["Cryspen"]
 build = false
 autolib = false
