@@ -23,6 +23,8 @@ exclude = [
     "vendor/core-models",
     "vendor/const-hex",
     "vendor/fixedbitset",
+    # blake2 0.11.0 with the upstream MAC key zeroization fix, not a member.
+    "vendor/blake2",
 ]
 
 [workspace.package]
@@ -100,3 +102,6 @@ reed-solomon-simd = { path = "vendor/reed-solomon-simd" }
 core-models = { path = "vendor/core-models" }
 const-hex = { path = "vendor/const-hex" }
 fixedbitset = { path = "vendor/fixedbitset" }
+# blake2 0.11.0 (through snow) with the unreleased upstream fix 13ef7915 as
+# 0.11.0+sovright.1. Drop the entry once a blake2 release contains it.
+blake2 = { path = "vendor/blake2" }

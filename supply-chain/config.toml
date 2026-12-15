@@ -25,6 +25,9 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/librustzcash/main/supply-chain/audits.toml"
 
+[policy."blake2:0.11.0+sovright.1"]
+audit-as-crates-io = true
+
 [policy.clang-sys]
 audit-as-crates-io = true
 
