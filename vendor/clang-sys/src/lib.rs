@@ -2308,7 +2308,7 @@ link!(
     pub fn clang_createIndex(exclude: c_int, display: c_int) -> CXIndex;
     /// Only available on `libclang` 17.0 and later.
     #[cfg(feature = "clang_17_0")]
-    pub fn clang_createIndexWithOptions(options: CXIndexOptions) -> CXIndex;
+    pub fn clang_createIndexWithOptions(options: *const CXIndexOptions) -> CXIndex;
     pub fn clang_createTranslationUnit(index: CXIndex, file: *const c_char) -> CXTranslationUnit;
     pub fn clang_createTranslationUnit2(
         index: CXIndex,
