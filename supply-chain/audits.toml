@@ -7,6 +7,36 @@ criteria = "safe-to-deploy"
 delta = "0.73.1 -> 0.73.2"
 notes = "AI-assisted review of bitfield and struct layout code generation changes. Tested on x86_64 Linux with libclang 18. Crabgrind bindings matched across versions. One upstream test remained unrun because the clang executable was unavailable."
 
+[[audits.clang-sys]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.9.1+sovright.1"
+notes = "AI-assisted full review of vendor/clang-sys: crates.io 1.9.1 plus one fix, clang_createIndexWithOptions takes *const CXIndexOptions as in clang-c/Index.h. Tested on x86_64 Linux with libclang 18, runtime and link modes. A build dependency of bindgen, reached only under cfg(valgrind_ct_test); compiled there with the workspace Cargo.lock, not in default or all-features builds."
+
+[[audits.const-hex]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.20.0+sovright.1"
+notes = "AI-assisted full review of vendor/const-hex: crates.io 1.20.0 plus Buffer::as_mut_byte_array made unsafe and FromHex for Vec<i8> without transmute. portable_simd, wasm32 and serde are not compiled here and were read for unsafe only. Used by zakura-zcash-script for encode/decode; compiled in the all-features build."
+
+[[audits.core-models]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.0.7+sovright.1"
+notes = "AI-assisted full review of vendor/core-models: crates.io 0.0.7 plus x86 From conversions without SIMD instructions, _mm_storeu_si128 made unsafe, the bsrli fix from libcrux PR #1498, and the Apache-2.0 license text. Model bodies checked through the upstream equivalence tests. Reached only under cfg(hax), which needs a nightly toolchain; compiled here only as a standalone copy on stable."
+
+[[audits.crabgrind]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.4.0+sovright.1"
+notes = "AI-assisted full review of vendor/crabgrind: crates.io 0.4.0 plus one fix, map_ip_to_srcloc no longer reads past its 64-byte buffer without a NUL. Reached only under cfg(valgrind_ct_test); compiled there with the workspace Cargo.lock (bindgen on syn 2.0.117) and BINDGEN_EXTRA_CLANG_ARGS pointing libclang at gcc's include directory, a host setting for a libclang without clang's resource headers. Not run under Valgrind."
+
+[[audits.fixedbitset]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.5.9+sovright.1"
+notes = "AI-assisted full review of vendor/fixedbitset: crates.io 0.5.9 plus a serde fix, a block-count check before allocation, and bits at or beyond length cleared. SIMD blocks (default, sse2, avx, avx2) and wasm read; the avx-only block and the sse4.1 branch were not compiled or run. Bits beyond length can still be set via with_capacity_and_blocks and as_mut_slice (documented). Used by reed-solomon-simd (set/clear, serde off)."
+
 [[audits.form_urlencoded]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -73,6 +103,12 @@ criteria = "safe-to-deploy"
 delta = "0.9.0 -> 0.8.9"
 notes = "AI-assisted review of the downgrade from the audited 0.9.0 back to the 0.8.x code: std-based C string conversion, dlerror handling and error types. Tested on x86_64 Linux; upstream tests passed. Windows was not built; on Windows 0.8.9 truncates file names at an interior NUL instead of rejecting them."
 
+[[audits.minimal-lexical]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.2.1+sovright.1"
+notes = "AI-assisted full review of vendor/minimal-lexical: crates.io 0.2.1 plus fixes for upstream issues #18 (shl_limbs overflow) and #10 (Float sealed). No Miri or fuzzing; 32-bit limb path untested. Reached only under cfg(valgrind_ct_test) through nom for bindgen; compiled there with the workspace Cargo.lock, not in default or all-features builds."
+
 [[audits.num-bigint]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -109,6 +145,12 @@ criteria = "safe-to-deploy"
 version = "0.1.1"
 notes = "AI-assisted review of the full crate source (lib.rs, inner.rs, build.rs). Pure string transform of a README into rustdoc, used only as a build-dependency of reed-solomon-simd; `#![forbid(unsafe_code)]`, no dependencies, no network or process access; the library does no file I/O and its own build script only reads README.md and writes one file to OUT_DIR. Published source matches upstream tag 0.1.1. Tested: upstream test suite (76 passed). Malformed README lines can panic at build time; not reachable with the fixed README it is used on."
 
+[[audits.reed-solomon-simd]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "3.1.0+sovright.1"
+notes = "AI-assisted full review of vendor/reed-solomon-simd: crates.io 3.1.0 plus CPU-feature checks in the Avx2/Ssse3/Neon constructors and eval_poly, and a build.rs change that compares README docs.rs URLs against the version without +sovright.1. FFT correctness relies on the upstream tests; NEON checked by cargo check only. zakura-network uses encode/decode, which dispatch at runtime; the zakura-native tests pass."
+
 [[audits.rusty-fork]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -126,6 +168,20 @@ who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
 version = "1.29.3"
 notes = "AI-assisted review. Every unsafe block, the RNG and v4 paths and the wasm-bindgen declarations were read; the rest of src was swept for unsafe, FFI and I/O, and the parser (no unsafe) was checked through tests rather than line by line. The unsafe code is reference transmutes between repr(transparent) wrappers of [u8; 16], one padding-free repr(C) byte struct transmute, MaybeUninit<u8> buffer handling with fixed lengths that match the formatters, and NonZeroU128::new_unchecked behind constructors that always set version bits. new_v4 uses getrandom and panics if the OS RNG fails. No build script or file, network or process access; system time only in the v1/v6/v7 now constructors. Tested on x86_64 Linux: unit tests and doctests pass with v4 and with v1-v8 plus serde, and the upstream macro UI test passes. In this project it is reached only through hax-lib-macros-types under cfg(hax) and is not compiled."
+
+[[audits.zakura-quic]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "3.0.0 -> 3.0.0@git:e837831b26c8614cd333c8b254372b2acef032c8"
+importable = false
+notes = "AI-assisted comparison: crate contents identical to the published 3.0.0; the only effective change is the workspace curve25519-dalek requirement 4.1 -> 5.1."
+
+[[audits.zakura-rt]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.5.0 -> 0.5.0@git:e837831b26c8614cd333c8b254372b2acef032c8"
+importable = false
+notes = "AI-assisted comparison: crates/zakura-rt is unchanged since the published 0.5.0 (78aecf4); only workspace dependency requirements differ (curve25519-dalek 4.1 -> 5.1)."
 
 [[audits.zcash_encoding]]
 who = "Claude <noreply@anthropic.com>"
