@@ -23,3 +23,11 @@ Thumbs.db
 # Debug
 *.log
 .claude/scheduled_tasks.lock
+
+# zizmor: vendored crates (vendor/<crate>/) ship their upstream CI files.
+# They never run here, and zizmor skips gitignored paths when it collects
+# inputs, so only the repository's own workflows and actions are audited.
+# The files stay tracked; this affects only new, untracked files.
+/vendor/**/.github/workflows/
+/vendor/**/action.yml
+/vendor/**/action.yaml
