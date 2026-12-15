@@ -86,7 +86,8 @@ deny = []
 # Every dependency resolves from crates.io or a path in this repository, with
 # one exception: zakura-quic and zakura-rt are patched from the erenyegit/zakura
 # fork (see the root Cargo.toml). No alternate registries. The vendored
-# reed-solomon-erasure is a path dependency (vendor/).
+# reed-solomon-erasure and the seven crates with local fixes are path
+# dependencies (vendor/).
 #
 # The allow-git entry permits the erenyegit/zakura repository as a whole:
 # cargo-deny matches the host and path, not the commit. Cargo pins the

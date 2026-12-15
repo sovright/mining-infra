@@ -15,6 +15,14 @@ exclude = [
     "crates/forge-sidecar",
     # Patched dependency, not a member (see vendor/reed-solomon-erasure/SOVRIGHT-PATCH.md).
     "vendor/reed-solomon-erasure",
+    # Seven crates with local fixes, not members (see vendor/<name>/SOVRIGHT-PATCH.md).
+    "vendor/clang-sys",
+    "vendor/crabgrind",
+    "vendor/minimal-lexical",
+    "vendor/reed-solomon-simd",
+    "vendor/core-models",
+    "vendor/const-hex",
+    "vendor/fixedbitset",
 ]
 
 [workspace.package]
@@ -78,3 +86,15 @@ reed-solomon-erasure = { path = "vendor/reed-solomon-erasure" }
 # (zakura-core/zakura#3006).
 zakura-quic = { git = "https://github.com/erenyegit/zakura.git", rev = "e837831b26c8614cd333c8b254372b2acef032c8" }
 zakura-rt = { git = "https://github.com/erenyegit/zakura.git", rev = "e837831b26c8614cd333c8b254372b2acef032c8" }
+
+# Seven crates.io dependencies with local fixes. Each vendor/<name> holds the
+# unmodified .crate contents in one commit and the fix in the next; see its
+# SOVRIGHT-PATCH.md. Versions are unchanged. Drop an entry once upstream
+# publishes a fix.
+clang-sys = { path = "vendor/clang-sys" }
+crabgrind = { path = "vendor/crabgrind" }
+minimal-lexical = { path = "vendor/minimal-lexical" }
+reed-solomon-simd = { path = "vendor/reed-solomon-simd" }
+core-models = { path = "vendor/core-models" }
+const-hex = { path = "vendor/const-hex" }
+fixedbitset = { path = "vendor/fixedbitset" }
