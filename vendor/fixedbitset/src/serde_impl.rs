@@ -1,7 +1,7 @@
 #[cfg(not(feature = "std"))]
 use core as std;
 
-use crate::{Block, FixedBitSet, BYTES};
+use crate::{Block, FixedBitSet, BITS, BYTES};
 use alloc::vec::Vec;
 use core::{convert::TryFrom, fmt};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -36,6 +36,16 @@ impl<'a> Serialize for BitSetByteSerializer<'a> {
     }
 }
 
+/// Deserialization checks that the data holds exactly the number of blocks
+/// `Serialize` writes for `length`, before allocating anything, and
+/// canonicalizes the result: bits at index `length` and above are cleared.
+///
+/// A set whose last block carries such bits (possible through
+/// [`FixedBitSet::with_capacity_and_blocks`] or [`FixedBitSet::as_mut_slice`])
+/// round-trips to its canonical form: `len`, `contains` and `count_ones(..)`
+/// match the source, but `==`, `Hash` and `Ord` do not. Sets in memory are not
+/// changed; other methods (`ones`, `maximum`, set operations, `grow`) still see
+/// such bits there.
 impl<'de> Deserialize<'de> for FixedBitSet {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -59,7 +69,26 @@ impl<'de> Deserialize<'de> for FixedBitSet {
                     }
                 }
             }
+            let rem = length % BITS;
+            if rem != 0 {
+                if let Some(last) = data.last_mut() {
+                    *last &= (1 << rem) - 1;
+                }
+            }
             data
+        }
+
+        // Accept only as many bytes as `Serialize` produces for `length`:
+        // exactly ceil(length / BITS) whole blocks. Checked before any allocation.
+        fn check_len<E: de::Error>(length: usize, input: &[u8]) -> Result<(), E> {
+            let blocks = length / BITS + (length % BITS != 0) as usize;
+            if blocks.checked_mul(BYTES) != Some(input.len()) {
+                return Err(E::invalid_length(
+                    input.len(),
+                    &"ceil(length / bits per block) whole blocks of data",
+                ));
+            }
+            Ok(())
         }
 
         impl<'de> Deserialize<'de> for Field {
@@ -111,6 +140,7 @@ impl<'de> Deserialize<'de> for FixedBitSet {
                 let data: &[u8] = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                check_len::<V::Error>(length, data)?;
                 let data = bytes_to_data(length, data);
                 Ok(FixedBitSet::with_capacity_and_blocks(length, data))
             }
@@ -139,6 +169,7 @@ impl<'de> Deserialize<'de> for FixedBitSet {
                 }
                 let length = length.ok_or_else(|| de::Error::missing_field("length"))?;
                 let data = temp.ok_or_else(|| de::Error::missing_field("data"))?;
+                check_len::<V::Error>(length, data)?;
                 let data = bytes_to_data(length, data);
                 Ok(FixedBitSet::with_capacity_and_blocks(length, data))
             }
