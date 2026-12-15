@@ -28,6 +28,12 @@ url = "https://raw.githubusercontent.com/zcash/librustzcash/main/supply-chain/au
 [policy.reed-solomon-erasure]
 audit-as-crates-io = false
 
+[policy.zakura-quic]
+audit-as-crates-io = true
+
+[policy.zakura-rt]
+audit-as-crates-io = true
+
 [[exemptions.addchain]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
