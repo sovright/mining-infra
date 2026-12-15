@@ -148,11 +148,7 @@ pub fn map_ip_to_srcloc(addr: *const c_void, buf: &mut [u8; 64]) -> Option<&CStr
     return None;
 
     client_request!(CR::CG_VALGRIND_MAP_IP_TO_SRCLOC, addr, buf.as_mut_ptr());
-    (!is_empty_srcloc(buf)).then(|| {
-        // SAFETY: Request definition guarantees the resulting buffer is a null-terminated ascii string
-        // limited to 64 bytes.
-        unsafe { CStr::from_ptr(buf.as_mut_ptr().cast()) }
-    })
+    (!is_empty_srcloc(buf)).then(|| CStr::from_bytes_until_nul(&buf[..]).ok()).flatten()
 }
 
 #[doc = include_str!("../../doc/valgrind/non_simd_call.md")]
