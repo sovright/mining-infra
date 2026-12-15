@@ -7,6 +7,12 @@ criteria = "safe-to-deploy"
 delta = "0.73.1 -> 0.73.2"
 notes = "AI-assisted review of bitfield and struct layout code generation changes. Tested on x86_64 Linux with libclang 18. Crabgrind bindings matched across versions. One upstream test remained unrun because the clang executable was unavailable."
 
+[[audits.blake2]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.11.0+sovright.1"
+notes = "AI-assisted full review of vendor/blake2: crates.io 0.11.0 (src/, 973 lines; the one unsafe block, simd.rs as_bytes, is sound: repr(C), no padding) plus one local change, byte-identical to upstream 13ef7915 (#966, unreleased as of 2026-12-15): with zeroize and reset both enabled, the MAC Drop now zeroizes the key_block field, not a copy (measured: key bytes gone after drop in 5/5 cases, still present without the change). Our use is Blake2s256 through snow, no features, so that line is not compiled here. Parameter block, byte counter t0/t1, finalization flags, G, rotations, SIGMA and IV checked against RFC 7693 (constants compared by script). Measured on crates.io 0.11.0: RFC 7693 test vectors and self-test, 257 upstream MAC KATs, 16515 outputs equal to 0.10.6, Noise NK vectors, and 15 lengths around 2^32 bytes equal to 0.10.6 and CPython hashlib. Two open findings, unchanged here and upstream, accepted for safe-to-deploy at the auditor's discretion: (1) MAC constructors panic instead of returning Err, as their docs say they should, for some key/salt/persona lengths (measured, e.g. BLAKE2s key of 33 and 64 bytes); (2) new_from_slice(&[]) treats an empty key as 64 zero bytes, not as unkeyed as RFC 7693 defines it (measured). Neither involves unsafe code or memory unsafety: (1) is a panic on caller-chosen, non-secret lengths, (2) gives a deterministic keyed MAC that differs from the RFC result. Our use (Blake2s256 hashing through snow, no MAC) reaches neither, but this record does not rest on that alone. Stack copies of the key are not zeroized (from the source). Big-endian targets and the digest/block-buffer wrappers were not assessed."
+
 [[audits.clang-sys]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -36,6 +42,12 @@ who = "erenyegit <erenyegit@users.noreply.github.com>"
 criteria = "safe-to-deploy"
 version = "0.4.0+sovright.1"
 notes = "AI-assisted full review of vendor/crabgrind: crates.io 0.4.0 plus one fix, map_ip_to_srcloc no longer reads past its 64-byte buffer without a NUL. Reached only under cfg(valgrind_ct_test); compiled there with the workspace Cargo.lock (bindgen on syn 2.0.117) and BINDGEN_EXTRA_CLANG_ARGS pointing libclang at gcc's include directory, a host setting for a libclang without clang's resource headers. Not run under Valgrind."
+
+[[audits.curve25519-dalek]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "4.1.3 -> 5.1.0"
+notes = "AI-assisted delta review of 4.1.3 -> 5.1.0. The full src diff was read (comment lines excluded); new precomputed tables and lizard constants were checked by script and tests only. #153 builds this crate with [precomputed-tables, zeroize] on x86_64 (simd backend, AVX2 picked at run time). The digest/lizard/group/rand_core code was read but is not compiled here. Release x86_64 machine code of Scalar sub/neg, div_by_2, CompressedEdwardsY/CompressedRistretto eq and MontgomeryPoint select has no secret-dependent branch or indexed load, and a dudect-style test found no timing difference. Upstream tests pass with our features and with defaults, debug and release, serial and AVX2. All-features tests also pass, and their RFC 9380 vectors match an independent implementation. Cross-checks against OpenSSL and an independent Python implementation agree. Not assessed: a formal constant-time proof; other targets, LTO or the avx512 (IFMA) backend at run time; and unchanged 4.1.3 code, which rests on the exemption."
 
 [[audits.fixedbitset]]
 who = "erenyegit <erenyegit@users.noreply.github.com>"
