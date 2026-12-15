@@ -102,3 +102,60 @@ pub(crate) fn formal_derivative(data: &mut ShardsRefMut) {
         xor_within(data, i - width, i, width);
     }
 }
+
+// ======================================================================
+// FUNCTIONS - CRATE - CPU FEATURE CHECK
+
+/// Panics unless `detected` is `true`.
+///
+/// The SIMD engines call this with the result of runtime CPU feature
+/// detection before they hand out an engine and before `eval_poly`, so that
+/// safe code can't reach `#[target_feature]` code on a CPU without the feature.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[track_caller]
+pub(crate) fn assert_cpu_feature(detected: bool, engine: &str, feature: &str) {
+    assert!(
+        detected,
+        "reed-solomon-simd: the {engine} engine requires the `{feature}` CPU feature, which this CPU does not support"
+    );
+}
+
+#[cfg(all(
+    test,
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod cpu_feature_tests {
+    use super::assert_cpu_feature;
+
+    #[test]
+    #[should_panic(expected = "the Avx2 engine requires the `avx2` CPU feature")]
+    fn unsupported_feature_panics() {
+        assert_cpu_feature(false, "Avx2", "avx2");
+    }
+
+    #[test]
+    fn supported_feature_passes() {
+        assert_cpu_feature(true, "Avx2", "avx2");
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn x86_constructors_work_when_supported() {
+        use crate::engine::{Avx2, Engine, Ssse3, GF_ORDER};
+        cpufeatures::new!(has_avx2, "avx2");
+        cpufeatures::new!(has_ssse3, "ssse3");
+        let mut erasures = alloc::vec![0; GF_ORDER];
+        let erasures: &mut [crate::engine::GfElement; GF_ORDER] =
+            (&mut erasures[..]).try_into().unwrap();
+        if has_avx2::get() {
+            let _ = Avx2::new();
+            let _ = Avx2::default();
+            Avx2::eval_poly(erasures, 1024);
+        }
+        if has_ssse3::get() {
+            let _ = Ssse3::new();
+            let _ = Ssse3::default();
+            Ssse3::eval_poly(erasures, 1024);
+        }
+    }
+}

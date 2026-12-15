@@ -28,7 +28,14 @@ impl Neon {
     /// [`LogWalsh`] (128 kiB) which is only needed for decoding.
     ///
     /// [`LogWalsh`]: crate::engine::tables::LogWalsh
+    ///
+    /// # Panics
+    ///
+    /// If the CPU does not support NEON (checked at runtime).
     pub fn new() -> Self {
+        cpufeatures::new!(has_neon, "neon");
+        utils::assert_cpu_feature(has_neon::get(), "Neon", "neon");
+
         let mul128 = tables::get_mul128();
         let skew = tables::get_skew();
 
@@ -70,6 +77,8 @@ impl Engine for Neon {
     }
 
     fn eval_poly(erasures: &mut [GfElement; GF_ORDER], truncated_size: usize) {
+        cpufeatures::new!(has_neon, "neon");
+        utils::assert_cpu_feature(has_neon::get(), "Neon", "neon");
         unsafe { Self::eval_poly_neon(erasures, truncated_size) }
     }
 }

@@ -33,7 +33,14 @@ impl Ssse3 {
     /// [`LogWalsh`] (128 kiB) which is only needed for decoding.
     ///
     /// [`LogWalsh`]: crate::engine::tables::LogWalsh
+    ///
+    /// # Panics
+    ///
+    /// If the CPU does not support SSSE3 (checked at runtime).
     pub fn new() -> Self {
+        cpufeatures::new!(has_ssse3, "ssse3");
+        utils::assert_cpu_feature(has_ssse3::get(), "Ssse3", "ssse3");
+
         let mul128 = tables::get_mul128();
         let skew = tables::get_skew();
 
@@ -75,6 +82,8 @@ impl Engine for Ssse3 {
     }
 
     fn eval_poly(erasures: &mut [GfElement; GF_ORDER], truncated_size: usize) {
+        cpufeatures::new!(has_ssse3, "ssse3");
+        utils::assert_cpu_feature(has_ssse3::get(), "Ssse3", "ssse3");
         unsafe { Self::eval_poly_ssse3(erasures, truncated_size) }
     }
 }

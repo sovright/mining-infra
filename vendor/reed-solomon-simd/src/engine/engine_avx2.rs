@@ -33,7 +33,14 @@ impl Avx2 {
     /// [`LogWalsh`] (128 kiB) which is only needed for decoding.
     ///
     /// [`LogWalsh`]: crate::engine::tables::LogWalsh
+    ///
+    /// # Panics
+    ///
+    /// If the CPU does not support AVX2 (checked at runtime).
     pub fn new() -> Self {
+        cpufeatures::new!(has_avx2, "avx2");
+        utils::assert_cpu_feature(has_avx2::get(), "Avx2", "avx2");
+
         let mul128 = tables::get_mul128();
         let skew = tables::get_skew();
 
@@ -75,6 +82,8 @@ impl Engine for Avx2 {
     }
 
     fn eval_poly(erasures: &mut [GfElement; GF_ORDER], truncated_size: usize) {
+        cpufeatures::new!(has_avx2, "avx2");
+        utils::assert_cpu_feature(has_avx2::get(), "Avx2", "avx2");
         unsafe { Self::eval_poly_avx2(erasures, truncated_size) }
     }
 }
