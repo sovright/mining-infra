@@ -15,7 +15,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         readme_rustdocifier::rustdocify(
             &fs::read_to_string("README.md")?,
             &env::var("CARGO_PKG_NAME")?,
-            Some(&env::var("CARGO_PKG_VERSION")?),
+            // Sovright: docs.rs URLs carry the version without build metadata
+            // (3.1.0, not 3.1.0+sovright.1); every other check is unchanged.
+            Some(env::var("CARGO_PKG_VERSION")?.split('+').next().unwrap_or_default()),
             Some(CRATE_NAME),
         )?,
     )?;

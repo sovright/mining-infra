@@ -24,6 +24,16 @@ without checking the CPU, and <Engine>::eval_poly for those engines needs no eng
 at all. Both now check with the crate's own cpufeatures detection and panic with a clear
 message if the feature is missing. The public API is unchanged.
 
+## Local change: build script version check
+
+`build.rs` passes the package version to `readme_rustdocifier::rustdocify`,
+which requires every docs.rs URL in `README.md` to carry exactly that version.
+With `3.1.0+sovright.1` the URLs (`https://docs.rs/reed-solomon-simd/3.1.0/...`)
+no longer matched and the build failed with `WrongVersionInUrl`. `build.rs` now
+passes the version without build metadata (`3.1.0`). The other checks are
+unchanged: a docs.rs URL with another version, or without a version, still fails
+the build.
+
 ## Supply-chain review
 
 `supply-chain/config.toml` sets `audit-as-crates-io = true` for this crate, so
