@@ -25,8 +25,29 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/librustzcash/main/supply-chain/audits.toml"
 
+[policy.clang-sys]
+audit-as-crates-io = true
+
+[policy.const-hex]
+audit-as-crates-io = true
+
+[policy.core-models]
+audit-as-crates-io = true
+
+[policy.crabgrind]
+audit-as-crates-io = true
+
+[policy.fixedbitset]
+audit-as-crates-io = true
+
+[policy.minimal-lexical]
+audit-as-crates-io = true
+
 [policy.reed-solomon-erasure]
 audit-as-crates-io = false
+
+[policy.reed-solomon-simd]
+audit-as-crates-io = true
 
 [policy.zakura-quic]
 audit-as-crates-io = true
