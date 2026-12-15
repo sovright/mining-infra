@@ -16,7 +16,8 @@ use core::ops;
 /// and constants that are effectively non-public: they may be removed
 /// at any time without any breaking changes.
 pub trait Float:
-    Sized
+    sealed::Sealed
+    + Sized
     + Copy
     + PartialEq
     + PartialOrd
@@ -199,6 +200,14 @@ pub trait Float:
             s
         }
     }
+}
+
+mod sealed {
+    /// Private supertrait: `Float` drives unchecked table lookups, so it
+    /// must not be implementable outside this crate.
+    pub trait Sealed {}
+    impl Sealed for f32 {}
+    impl Sealed for f64 {}
 }
 
 impl Float for f32 {
