@@ -56,3 +56,21 @@ non-coinbase v7 transactions.
 
 Nothing here submits to a node. The v7 coinbase is prefilled in every compact
 block, so short-ID resolution covers the five non-coinbase transactions only.
+
+## Content and loss (`src/nu8_relay_path_tests.rs`)
+
+The first non-coinbase v7 transaction (slot 2) travels as the short ID; the
+rest of the block is prefilled. Submissions go to a counting mock, not a node.
+
+- In live mode the right transaction is submitted once with the fixture's
+  bytes; a missing one prepares a request for slot 2 and submits nothing.
+- Truncated bytes, a changed byte in the first Ironwood action's `cmx`, the
+  block's next v7 transaction and the NU7 fixture's v5 transaction, each
+  cached under the v7 transaction's wtxid, are rejected and never submitted:
+  the truncated bytes by the reader, the next v7 transaction as a repeated
+  txid (it is already in the block), and the other two by the Merkle check.
+- Known gap, as for NU7: a changed byte in the Ironwood proof keeps the txid,
+  so the altered block is submitted.
+
+This block's all-prefilled compact block does not fit one 10+3 FEC group, so
+there are no FEC tests for it; 10+3 recovery is covered with the NU7 block.

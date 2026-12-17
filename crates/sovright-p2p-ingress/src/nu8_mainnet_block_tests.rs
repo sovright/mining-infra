@@ -25,13 +25,13 @@ use crate::wtxid::{TX_READER_BRANCH_HINT, wtxid_from_tx_bytes};
 /// NU8 consensus branch ID, as every versioned transaction in the block carries it.
 const NU8_BRANCH_ID: u32 = 0x42e1_3092;
 
-struct Nu8Block {
-    raw: Vec<u8>,
+pub(super) struct Nu8Block {
+    pub(super) raw: Vec<u8>,
     metadata: serde_json::Value,
 }
 
 impl Nu8Block {
-    fn load() -> Self {
+    pub(super) fn load() -> Self {
         let raw =
             hex::decode(include_str!("../tests/fixtures/mainnet_nu8_3685000.hex").trim()).unwrap();
         let metadata: serde_json::Value =
@@ -60,7 +60,7 @@ impl Nu8Block {
         bytes
     }
 
-    fn transactions(&self) -> Vec<Vec<u8>> {
+    pub(super) fn transactions(&self) -> Vec<Vec<u8>> {
         parse_block_body(self.raw.clone())
             .unwrap()
             .transactions()
