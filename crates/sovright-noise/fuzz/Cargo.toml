@@ -12,7 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 sovright-noise = { path = ".." }
-snow = "0.9"
+snow = "0.10"
 
 [[bin]]
 name = "fuzz_key_parsing"
