@@ -7,7 +7,8 @@ freezes the block hash, raw-byte SHA-256, Merkle root, auth data root, chain
 history root, block commitments, and each transaction's txid, auth digest,
 version and size. The sizes come from the same API's raw transaction endpoint;
 the six transactions concatenate to the block body. Block 3,685,001 names this
-hash as its parent.
+hash as its parent. A second explorer, zcashexplorer.app, shows the same hash,
+size, Merkle root, nonce and txids in the same order.
 
 The block bytes do not rest on the API alone. The tests check the header's
 Equihash solution with the production validator, check that its hash meets
@@ -18,9 +19,11 @@ root, and compares it with the header. The chain history root itself comes
 only from the API. The txids and auth digests are one node's answers, not an
 independent implementation.
 
-The block holds a v7 coinbase, one v5 transaction, three v7 transactions with
-post-quantum transparent outputs (`pqvout`) and one v6 transaction with an
-Ironwood bundle. Every transaction carries the NU8 branch ID `0x42e13092`.
+The block holds a v7 coinbase, one v5 transparent transaction, three v7
+transactions that each spend from an Ironwood bundle (two actions) to one
+post-quantum transparent output (`pqvout`), and one v6 transaction that moves
+one transparent input into an Ironwood bundle. Every transaction carries the
+NU8 branch ID `0x42e13092`.
 
 ## Tests
 
