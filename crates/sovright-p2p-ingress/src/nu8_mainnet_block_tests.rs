@@ -1,6 +1,6 @@
 //! The mainnet NU8 activation block (height 3,685,000) through the parsers,
 //! the compact and skeleton builders, and the authenticated relay into the
-//! sidecar. The NU8 counterpart of the real-block tests in `block.rs` and
+//! sidecar. The submitblock gateway test is in `submitblock_rpc.rs`. The NU8 counterpart of the real-block tests in `block.rs` and
 //! `nu7_transport_tests`. Fixture provenance: `tests/fixtures/NU8.md`.
 use sha2::{Digest, Sha256};
 use sovright_relay::{
@@ -17,7 +17,7 @@ use super::ForwardMode;
 use super::nu7_fixture::tx_cache;
 use crate::block::{
     compact_block_from_parsed, compact_block_from_parsed_with_tx_cache,
-    skeleton_compact_block_from_parsed,
+    compact_block_from_raw_block, skeleton_compact_block_from_parsed,
 };
 use crate::tx_cache::TxCache;
 use crate::wtxid::{TX_READER_BRANCH_HINT, wtxid_from_tx_bytes};
@@ -165,6 +165,21 @@ fn wtxids_match_the_node_whatever_the_branch_hint() {
             "tx {index}"
         );
     }
+}
+
+/// The raw-block reader of the submitblock gateway finds the same transaction
+/// boundaries as the relay's block parser, including a v7 transaction followed
+/// by a v6 one.
+#[test]
+fn the_gateway_raw_block_reader_finds_every_transaction_boundary() {
+    let block = Nu8Block::load();
+    let compact = compact_block_from_raw_block(&block.raw).unwrap();
+    let transactions: Vec<Vec<u8>> = compact
+        .prefilled_txs
+        .iter()
+        .map(|tx| tx.tx_data.clone())
+        .collect();
+    assert_eq!(transactions, block.transactions());
 }
 
 fn assert_exact_reconstruction(compact: &CompactBlock, receiver: &TxCache, raw: &[u8]) {

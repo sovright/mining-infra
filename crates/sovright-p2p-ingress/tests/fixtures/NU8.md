@@ -34,6 +34,8 @@ NU8 branch ID `0x42e13092`.
 - txids against the node and the header Merkle root;
 - wtxids against the node's txid and auth digest, with the NU8 reader hint and
   a pre-NU7 hint;
+- the submitblock gateway's raw-block reader finds the same six transaction
+  boundaries as the block parser, including v7 followed by v6;
 - exact block bytes from the all-prefilled compact block, the skeleton and the
   cached compact block; without the transactions every short ID is unresolved;
 - authenticated loopback UDP into the sidecar in dry-run mode, which returns
@@ -41,6 +43,11 @@ NU8 branch ID `0x42e13092`.
   10+3 FEC shards; a block of this size does not fit one compact relay object
   there, so it travels as raw segments, like the pre-NU8 mainnet fixture of
   similar size. The compact path over UDP is covered by the NU7 fixture only.
+
+`src/submitblock_rpc.rs`: the block passes the submitblock gateway with the
+production validator and reaches the mock relay and the mock Zebra once each.
+Block 3,685,003 there holds only a v7 coinbase; this block adds v5, v6 and
+non-coinbase v7 transactions.
 
 `zcash-jd-server/src/server.rs`:
 

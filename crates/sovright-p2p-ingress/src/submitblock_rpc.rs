@@ -570,6 +570,20 @@ mod tests {
         assert_eq!(zebra.calls.load(Ordering::SeqCst), 1);
     }
 
+    // Mainnet 3,685,000, the NU8 activation block: a v7 coinbase, then v5, v7,
+    // v7, v7 and v6 transactions, so the v7 reader must stop at each boundary.
+    #[tokio::test]
+    async fn nu8_activation_block_with_v5_v6_and_v7_reaches_relay_and_zebra() {
+        let block = include_str!("../tests/fixtures/mainnet_nu8_3685000.hex").trim();
+        let validator = MainnetSubmittedBlockValidator::new(4 * 1024 * 1024);
+        let (relay, zebra, state) = state_parts(false, 1, Arc::new(validator));
+
+        let result = handle_submitblock(&state, block.to_owned()).await.unwrap();
+        assert_eq!(result, None);
+        assert_eq!(relay.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(zebra.calls.load(Ordering::SeqCst), 1);
+    }
+
     /// Pins the digest itself, so a refactor cannot quietly reintroduce the
     /// BLAKE2b value. The double-SHA256 of this header is the block hash Zebra
     /// and every explorer report, and it meets the target the header's own
