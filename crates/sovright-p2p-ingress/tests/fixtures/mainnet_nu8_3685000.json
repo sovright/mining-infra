@@ -1,0 +1,51 @@
+{
+  "network": "mainnet",
+  "height": 3685000,
+  "hash": "0000000000b7cbadd508a206f88840f5236549458080ddb3f5c2bfc07c1c210d",
+  "raw_sha256": "d7f24031f22de9526f9ecb3ad8839902289b80478b1bc3fdc86b5dba031d6b7b",
+  "source": "Blockchair raw block API (api.blockchair.com/zcash/raw/block/3685000), which returns the raw block and the node's getblock verbosity-2 fields. Block 3685001 from the same API names this hash as previousblockhash. The header's Equihash solution and target are checked by the tests. Each transaction's size comes from the same API's raw transaction endpoint; the transactions concatenate to the block body.",
+  "observed_at": "2026-12-17",
+  "merkleroot": "7641974a5ced3b92502b0ae9679af7dff9b9cf2d326b985bc2a661937130265b",
+  "authdataroot": "01fa82179ac094c5f11dc39fea69aa2b01c104718005d9d54c5ce99c7fc9e16a",
+  "chainhistoryroot": "7a0fdc3f2d81621b7312deb99542a5a74ee566d15f5a251271d372bc94cefddd",
+  "blockcommitments": "8c7502acb30cebbccd94ed482e069d55ef81a49e05fafe3f0c9f985d7d58f949",
+  "next_block_hash": "00000000010f38729ddebbfbffead479acab950b542c976b2b7f36ee7be85d0f",
+  "transactions": [
+    {
+      "txid": "0b9e90950dcef00659a365ea95b701641a66062aa69b82f508fbd63d553756df",
+      "size": 144,
+      "version": 7,
+      "authdigest": "91220e8ae1fb8984cb269ffed543d3997e8fa7fd321bce1a1d0a8e3e681b89a5"
+    },
+    {
+      "txid": "5c9ec1f97bf3942d1890178b709854c4e084c349d9f5def08b525e39ea93215d",
+      "size": 288,
+      "version": 5,
+      "authdigest": "7d76c5bf9f4810373258cdf8abaf3c0dd937b1e7dd2af16edb289484b27f3c80"
+    },
+    {
+      "txid": "83f66776cfa231520328e554f860648cc35b5fd8887a9dd87538803c9cc55024",
+      "size": 9247,
+      "version": 7,
+      "authdigest": "9111bcf244df2d763fd0bdda2a2349f41435b7580be6813806c2a53787357b74"
+    },
+    {
+      "txid": "657a8358dca0b3d8920a874c068ba4f49ec097043350d361c89a38535a1caa94",
+      "size": 9247,
+      "version": 7,
+      "authdigest": "52a45ffdecc597b1793a7524312169f80d50ac8b8197ecfe606db8f6e4889973"
+    },
+    {
+      "txid": "2b0b16f36501d4afbfc6cfa5ccc22f97e9aea8e880c344808933d3a9e736d3c6",
+      "size": 9247,
+      "version": 7,
+      "authdigest": "e9c43eaa2da224866456e74e2e1c737d7a6f6602ed378721720ca9981aeef7c6"
+    },
+    {
+      "txid": "a34de2637740c0a9b4d69f665a617e65cf0d0b08b7190d02fe8506a403529954",
+      "size": 9314,
+      "version": 6,
+      "authdigest": "b077ea2d8d6c8d6aedb8fcde17ed52d8c50e16ea37534b9e43d2365d3ea11f11"
+    }
+  ]
+}
