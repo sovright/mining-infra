@@ -162,6 +162,11 @@ criteria = "safe-to-deploy"
 version = "1.0.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake3]]
+version = "1.8.9"
+criteria = "safe-to-deploy"
+notes = "Zakura-native via zakura-network. CPU feature and memory safety review pending."
+
 [[exemptions.block-buffer]]
 version = "0.10.4"
 criteria = "safe-to-deploy"
@@ -601,6 +606,26 @@ criteria = "safe-to-deploy"
 [[exemptions.libc]]
 version = "0.2.184"
 criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-intrinsics]]
+version = "0.0.10"
+criteria = "safe-to-deploy"
+notes = "Zakura-native via zakura-quic. CPU feature and memory safety review pending."
+
+[[exemptions.libcrux-ml-dsa]]
+version = "0.0.12"
+criteria = "safe-to-deploy"
+notes = "Zakura-native via zakura-quic. Cryptographic review pending."
+
+[[exemptions.libcrux-ml-kem]]
+version = "0.0.12"
+criteria = "safe-to-deploy"
+notes = "Zakura-native via zakura-quic. Cryptographic review pending."
+
+[[exemptions.libcrux-sha3]]
+version = "0.0.12"
+criteria = "safe-to-deploy"
+notes = "Zakura-native via zakura-quic. Cryptographic review pending."
 
 [[exemptions.libm]]
 version = "0.2.16"
@@ -1361,3 +1386,8 @@ criteria = "safe-to-deploy"
 [[exemptions.zip32]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.zpq-blake2-160]]
+version = "0.4.0-rc.3"
+criteria = "safe-to-deploy"
+notes = "Zakura-native via zakura-transparent. Cryptographic review pending."
