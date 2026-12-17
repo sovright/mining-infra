@@ -3576,6 +3576,83 @@ mod tests {
         );
     }
 
+    /// The mainnet NU8 activation block (height 3,685,000) and its
+    /// transactions, split by the sizes the fixture records. Provenance:
+    /// `sovright-p2p-ingress/tests/fixtures/NU8.md`.
+    fn mainnet_nu8_block() -> (Vec<u8>, Vec<Vec<u8>>, serde_json::Value) {
+        let raw = hex::decode(
+            include_str!("../../sovright-p2p-ingress/tests/fixtures/mainnet_nu8_3685000.hex")
+                .trim(),
+        )
+        .unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sovright-p2p-ingress/tests/fixtures/mainnet_nu8_3685000.json"
+        ))
+        .unwrap();
+        // The 1,487-byte header, then a one-byte transaction count.
+        assert_eq!(
+            raw[1487] as usize,
+            metadata["transactions"].as_array().unwrap().len()
+        );
+        let mut offset = 1488;
+        let transactions: Vec<Vec<u8>> = metadata["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tx| {
+                let size = tx["size"].as_u64().unwrap() as usize;
+                let bytes = raw[offset..offset + size].to_vec();
+                offset += size;
+                bytes
+            })
+            .collect();
+        assert_eq!(offset, raw.len());
+        (raw, transactions, metadata)
+    }
+
+    fn display_order(metadata: &serde_json::Value, field: &str) -> [u8; 32] {
+        let mut bytes = literal(metadata[field].as_str().unwrap());
+        bytes.reverse();
+        bytes
+    }
+
+    #[test]
+    fn coinbase_only_commitments_match_the_mainnet_nu8_activation_block() {
+        let (raw, transactions, metadata) = mainnet_nu8_block();
+        assert_eq!(
+            zcash_coinbase::versioned::tx_version(&transactions[0]).unwrap(),
+            7
+        );
+        let leaves = zcash_coinbase::versioned::auth_data_leaves(&transactions[1..]).unwrap();
+        assert_eq!(
+            zcash_coinbase::versioned::block_auth_data_root(&transactions[0], &leaves).unwrap(),
+            display_order(&metadata, "authdataroot")
+        );
+        let commitments = recompute_coinbase_only_block_commitments(
+            &transactions[0],
+            display_order(&metadata, "chainhistoryroot"),
+            &leaves,
+        )
+        .unwrap();
+        // The header's hashBlockCommitments, which the block's proof of work covers.
+        assert_eq!(commitments.as_slice(), &raw[68..100]);
+        assert_eq!(commitments, display_order(&metadata, "blockcommitments"));
+    }
+
+    #[test]
+    fn coinbase_only_merkle_root_matches_the_mainnet_nu8_activation_block() {
+        let (raw, transactions, _) = mainnet_nu8_block();
+        let txids: Vec<[u8; 32]> = transactions[1..]
+            .iter()
+            .map(|tx| zcash_coinbase::versioned::txid(tx).unwrap())
+            .collect();
+        assert_eq!(
+            crate::validation::TemplateValidator::compute_merkle_root(&transactions[0], &txids)
+                .map(|root| root.to_vec()),
+            Some(raw[36..68].to_vec())
+        );
+    }
+
     #[test]
     fn coinbase_only_commitments_accept_a_v7_coinbase_without_inputs() {
         let coinbase = zakura_v7_vector(4);
