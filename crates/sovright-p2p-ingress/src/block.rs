@@ -3,6 +3,7 @@ use std::ops::Range;
 use sovright_relay::{
     CompactBlock, ParsedBlockBody, PrefilledTx, ShortId, WtxId, ZCASH_FULL_HEADER_SIZE,
 };
+use zcash_primitives::transaction::Transaction;
 
 use crate::error::{IngressError, Result};
 use crate::tx_cache::TxCache;
@@ -234,6 +235,7 @@ fn transaction_boundaries(block_payload: &[u8]) -> Result<Vec<Range<usize>>> {
 }
 
 fn skip_transaction(payload: &[u8], cursor: &mut usize) -> Result<()> {
+    let start = *cursor;
     let header = read_u32_le(payload, cursor)?;
     let version = header & !OVERWINTERED_FLAG;
     let overwintered = header & OVERWINTERED_FLAG != 0;
@@ -304,6 +306,14 @@ fn skip_transaction(payload: &[u8], cursor: &mut usize) -> Result<()> {
             skip_v5_sapling(payload, cursor)?;
             skip_orchard(payload, cursor)?;
             skip_orchard(payload, cursor)?;
+        }
+        (7, true) => {
+            // NU8 coinbases have a separate coinbase bundle. Let the same
+            // reader as the P2P path delimit one transaction, including its header.
+            let mut remaining = &payload[start..];
+            Transaction::read(&mut remaining, TX_READER_BRANCH_HINT)
+                .map_err(|err| IngressError::Wire(format!("invalid v7 transaction: {err}")))?;
+            *cursor = payload.len() - remaining.len();
         }
         _ => {
             return Err(IngressError::Wire(format!(
@@ -877,6 +887,31 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn v7_reader_stops_at_the_next_transaction() {
+        let next = minimal_v6_tx(0x33, 0);
+        for vector in crate::wtxid::v6_equivalence::zakura_v7_vectors() {
+            let tx = hex::decode(vector["tx"].as_str().unwrap()).unwrap();
+            let mut block = vec![0; ZCASH_FULL_HEADER_SIZE];
+            crate::wire::encode_compact_size(2, &mut block);
+            block.extend_from_slice(&tx);
+            block.extend_from_slice(&next);
+
+            let compact = compact_block_from_raw_block(&block).unwrap();
+            assert_eq!(compact.prefilled_txs[0].tx_data, tx);
+            assert_eq!(compact.prefilled_txs[1].tx_data, next);
+        }
+    }
+
+    #[test]
+    fn v7_rejects_truncation_and_trailing_bytes() {
+        let mut block =
+            hex::decode(include_str!("../tests/fixtures/mainnet_nu8_3685003.hex").trim()).unwrap();
+        assert!(compact_block_from_raw_block(&block[..block.len() - 1]).is_err());
+        block.push(0);
+        assert!(compact_block_from_raw_block(&block).is_err());
     }
 
     #[test]

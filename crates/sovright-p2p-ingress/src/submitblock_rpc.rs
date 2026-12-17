@@ -556,6 +556,20 @@ mod tests {
         );
     }
 
+    // Mainnet 3,685,003 contains only a v7 coinbase. Exercise the real
+    // validator: a parser rejection here stops both submissions.
+    #[tokio::test]
+    async fn nu8_coinbase_reaches_relay_and_zebra() {
+        let block = include_str!("../tests/fixtures/mainnet_nu8_3685003.hex").trim();
+        let validator = MainnetSubmittedBlockValidator::new(4 * 1024 * 1024);
+        let (relay, zebra, state) = state_parts(false, 1, Arc::new(validator));
+
+        let result = handle_submitblock(&state, block.to_owned()).await.unwrap();
+        assert_eq!(result, None);
+        assert_eq!(relay.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(zebra.calls.load(Ordering::SeqCst), 1);
+    }
+
     /// Pins the digest itself, so a refactor cannot quietly reintroduce the
     /// BLAKE2b value. The double-SHA256 of this header is the block hash Zebra
     /// and every explorer report, and it meets the target the header's own
