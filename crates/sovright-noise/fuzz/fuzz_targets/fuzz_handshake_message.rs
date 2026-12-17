@@ -17,6 +17,7 @@ fuzz_target!(|data: &[u8]| {
     let builder2 = Builder::new(NOISE_PATTERN.parse().unwrap());
     let mut responder = builder2
         .local_private_key(&keypair.private)
+        .unwrap()
         .build_responder()
         .unwrap();
 
@@ -33,6 +34,7 @@ fuzz_target!(|data: &[u8]| {
     let builder3 = Builder::new(NOISE_PATTERN.parse().unwrap());
     let mut initiator = builder3
         .remote_public_key(&keypair.public)
+        .unwrap()
         .build_initiator()
         .unwrap();
 

@@ -23,6 +23,24 @@ ignore = [
     # talking to our own collector. The relay, sidecar and ingress use h2
     # 0.4.20. Clear this by upgrading the opentelemetry stack.
     { id = "RUSTSEC-2026-0258", reason = "h2 0.3 has no fix; servers are HTTP/1-only, h2 0.3 remains only in the OTLP client to our own collector" },
+    # chrono is unmaintained and the advisory lists no safe upgrade. No
+    # workspace crate uses it directly: it arrives only through the pinned
+    # Zakura 1.10 crates (zakura-chain 17.2), which build only with the
+    # off-by-default `zakura-native` feature. Zebra ignores the same advisory.
+    # Clear this once Zakura moves off chrono.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade; it reaches the tree only through the pinned Zakura 1.10 crates behind the zakura-native feature" },
+    # proc-macro-error2 is unmaintained (its author confirmed it in
+    # GnomedDev/proc-macro-error-2#17) and the advisory lists no patched
+    # release. It is in Cargo.lock only as a `cfg(hax)` dependency of
+    # hax-lib-macros 0.3.7 <- hax-lib 0.3.7 <- core-models 0.0.7, which
+    # libcrux-intrinsics 0.0.10 and libcrux-ml-dsa 0.0.12 pull in under
+    # `cfg(hax)` too; those come from zakura-quic 3.0.0, built only with the
+    # off-by-default `zakura-native` feature. Our builds do not set
+    # `cfg(hax)`, so it is never compiled. No compatible release removes it:
+    # core-models 0.0.7 is the latest and still requires hax-lib ^0.3.7
+    # (hax-lib-macros 0.4.2 no longer depends on it). Clear this once
+    # libcrux/core-models move to hax-lib 0.4 or later.
+    { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 is unmaintained with no fix; it is only a cfg(hax) dependency of hax-lib-macros 0.3.7 under zakura-quic's libcrux crates, never compiled in our builds" },
 ]
 
 # ── Licenses ─────────────────────────────────────────────────────────────────
@@ -65,11 +83,19 @@ highlight = "all"
 deny = []
 
 # ── Sources ──────────────────────────────────────────────────────────────────
-# Every dependency resolves from crates.io or a path in this repository. No
-# git dependencies and no alternate registries. The vendored
-# reed-solomon-erasure is a path dependency (vendor/).
+# Every dependency resolves from crates.io or a path in this repository, with
+# one exception: zakura-quic and zakura-rt are patched from the erenyegit/zakura
+# fork (see the root Cargo.toml). No alternate registries. The vendored
+# reed-solomon-erasure and the seven crates with local fixes are path
+# dependencies (vendor/).
+#
+# The allow-git entry permits the erenyegit/zakura repository as a whole:
+# cargo-deny matches the host and path, not the commit. Cargo pins the
+# commit (`rev` in Cargo.toml, recorded in Cargo.lock).
+# required-git-spec = "rev" applies to every git source, not only this one.
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["https://github.com/erenyegit/zakura"]
+required-git-spec = "rev"

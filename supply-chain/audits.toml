@@ -1,6 +1,224 @@
 
 # cargo-vet audits file
 
+[[audits.bindgen]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.73.1 -> 0.73.2"
+notes = "AI-assisted review of bitfield and struct layout code generation changes. Tested on x86_64 Linux with libclang 18. Crabgrind bindings matched across versions. One upstream test remained unrun because the clang executable was unavailable."
+
+[[audits.blake2]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.11.0+sovright.1"
+notes = "AI-assisted full review of vendor/blake2: crates.io 0.11.0 (src/, 973 lines; the one unsafe block, simd.rs as_bytes, is sound: repr(C), no padding) plus one local change, byte-identical to upstream 13ef7915 (#966, unreleased as of 2026-12-15): with zeroize and reset both enabled, the MAC Drop now zeroizes the key_block field, not a copy (measured: key bytes gone after drop in 5/5 cases, still present without the change). Our use is Blake2s256 through snow, no features, so that line is not compiled here. Parameter block, byte counter t0/t1, finalization flags, G, rotations, SIGMA and IV checked against RFC 7693 (constants compared by script). Measured on crates.io 0.11.0: RFC 7693 test vectors and self-test, 257 upstream MAC KATs, 16515 outputs equal to 0.10.6, Noise NK vectors, and 15 lengths around 2^32 bytes equal to 0.10.6 and CPython hashlib. Two open findings, unchanged here and upstream, accepted for safe-to-deploy at the auditor's discretion: (1) MAC constructors panic instead of returning Err, as their docs say they should, for some key/salt/persona lengths (measured, e.g. BLAKE2s key of 33 and 64 bytes); (2) new_from_slice(&[]) treats an empty key as 64 zero bytes, not as unkeyed as RFC 7693 defines it (measured). Neither involves unsafe code or memory unsafety: (1) is a panic on caller-chosen, non-secret lengths, (2) gives a deterministic keyed MAC that differs from the RFC result. Our use (Blake2s256 hashing through snow, no MAC) reaches neither, but this record does not rest on that alone. Stack copies of the key are not zeroized (from the source). Big-endian targets and the digest/block-buffer wrappers were not assessed."
+
+[[audits.clang-sys]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.9.1+sovright.1"
+notes = "AI-assisted full review of vendor/clang-sys: crates.io 1.9.1 plus one fix, clang_createIndexWithOptions takes *const CXIndexOptions as in clang-c/Index.h. Tested on x86_64 Linux with libclang 18, runtime and link modes. A build dependency of bindgen, reached only under cfg(valgrind_ct_test); compiled there with the workspace Cargo.lock, not in default or all-features builds."
+
+[[audits.const-hex]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.20.0+sovright.1"
+notes = "AI-assisted full review of vendor/const-hex: crates.io 1.20.0 plus Buffer::as_mut_byte_array made unsafe and FromHex for Vec<i8> without transmute. portable_simd, wasm32 and serde are not compiled here and were read for unsafe only. Used by zakura-zcash-script for encode/decode; compiled in the all-features build."
+
+[[audits.constant_time_eq]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.2 -> 0.6.2"
+notes = "AI-assisted review of the 0.4.2 -> 0.6.2 diff (+41/-280 in src and build.rs): classic module removed; optimizer-barrier selection moved to a new build.rs (reads CARGO_CFG_TARGET_ARCH, uses rustversion, no I/O); no new unsafe logic; sse2.rs unchanged. x86_64 release machine code of constant_time_eq and constant_time_eq_32 is identical to 0.4.2 (measured). Tests pass in debug and release (exhaustive 6, doc 7); count_instructions tests not run. aarch64 (neon.rs, dit.rs) read as diff only and not run. Delta rooted on the local 0.4.2 exemption."
+
+[[audits.core-models]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.0.7+sovright.1"
+notes = "AI-assisted full review of vendor/core-models: crates.io 0.0.7 plus x86 From conversions without SIMD instructions, _mm_storeu_si128 made unsafe, the bsrli fix from libcrux PR #1498, and the Apache-2.0 license text. Model bodies checked through the upstream equivalence tests. Reached only under cfg(hax), which needs a nightly toolchain; compiled here only as a standalone copy on stable."
+
+[[audits.crabgrind]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.4.0+sovright.1"
+notes = "AI-assisted full review of vendor/crabgrind: crates.io 0.4.0 plus one fix, map_ip_to_srcloc no longer reads past its 64-byte buffer without a NUL. Reached only under cfg(valgrind_ct_test); compiled there with the workspace Cargo.lock (bindgen on syn 2.0.117) and BINDGEN_EXTRA_CLANG_ARGS pointing libclang at gcc's include directory, a host setting for a libclang without clang's resource headers. Not run under Valgrind."
+
+[[audits.curve25519-dalek]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "4.1.3 -> 5.1.0"
+notes = "AI-assisted delta review of 4.1.3 -> 5.1.0. The full src diff was read (comment lines excluded); new precomputed tables and lizard constants were checked by script and tests only. #153 builds this crate with [precomputed-tables, zeroize] on x86_64 (simd backend, AVX2 picked at run time). The digest/lizard/group/rand_core code was read but is not compiled here. Release x86_64 machine code of Scalar sub/neg, div_by_2, CompressedEdwardsY/CompressedRistretto eq and MontgomeryPoint select has no secret-dependent branch or indexed load, and a dudect-style test found no timing difference. Upstream tests pass with our features and with defaults, debug and release, serial and AVX2. All-features tests also pass, and their RFC 9380 vectors match an independent implementation. Cross-checks against OpenSSL and an independent Python implementation agree. Not assessed: a formal constant-time proof; other targets, LTO or the avx512 (IFMA) backend at run time; and unchanged 4.1.3 code, which rests on the exemption."
+
+[[audits.fixedbitset]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.5.9+sovright.1"
+notes = "AI-assisted full review of vendor/fixedbitset: crates.io 0.5.9 plus a serde fix, a block-count check before allocation, and bits at or beyond length cleared. SIMD blocks (default, sse2, avx, avx2) and wasm read; the avx-only block and the sse4.1 branch were not compiled or run. Bits beyond length can still be set via with_capacity_and_blocks and as_mut_slice (documented). Used by reed-solomon-simd (set/clear, serde off)."
+
+[[audits.form_urlencoded]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
+notes = "Reviewed the Serializer::for_suffix change and package metadata. An oversized start position is clamped to the target length. Valid positions retain their previous behavior."
+
+[[audits.hax-lib]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.7"
+notes = "AI-assisted review. All Rust sources (9 files) and build.rs were read. no_std spec helpers: outside cfg(hax) the macros and functions are no-ops or forward to core::assert; under cfg(hax) a copiable fixed-size BigInt and Prop helpers. build.rs only writes generated pub-use lines to OUT_DIR. No unsafe code, FFI, or file, network or process access. The packaged proof-libs (F*, Coq, Lean, Makefiles) are not referenced by build.rs or the Rust sources and are not built by cargo; they were checked for executables but not read line by line. Built and tested on x86_64 Linux from the upstream tag; one README doctest does not compile. In this project it is reached only under cfg(hax) and is not compiled."
+
+[[audits.hax-lib]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.3.7 -> 0.4.2"
+notes = "AI-assisted review of the 0.3.7 -> 0.4.2 delta. Rust changes: README as crate docs, a new ensures_ref re-export, Int::pow2 using BigUint, and lean macros renamed to legacy_lean in build.rs, which still only writes generated pub-use lines to OUT_DIR. No unsafe code, FFI, or file, network or process access. The large proof-libs change (F*, Lean, a docs.sh helper) is not used by cargo and was not read line by line. Tested on x86_64 Linux from the upstream tag: hax-lib, hax-lib-macros and hax-lib-macros-types tests and doctests pass. In this project it is reached only under cfg(hax) and is not compiled."
+
+[[audits.hax-lib-macros]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.7"
+notes = "AI-assisted review. lib.rs and dummy.rs, the expansion path outside cfg(hax), were read in full: attributes are identity or strip hax attributes, expression macros expand to () or Prop::from_bool(true), and unsafe_expr expands to compile_error. The cfg(hax)-only implementation.rs (1238 lines) and helper modules were not read line by line: their code-generating paths were read, and every file was swept for unsafe, FFI, file, network, process and env access and for generated unsafe, extern, no_mangle, link_section and export_name tokens; none were found. Under cfg(hax) the macros add hax-only cfg_attr items and draw random item ids from uuid. No build script. Built on x86_64 Linux from the upstream tag; the crate has no runnable tests outside cfg(hax). In this project it is reached only under cfg(hax) and is not compiled."
+
+[[audits.hax-lib-macros]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.3.7 -> 0.4.2"
+notes = "AI-assisted review of the 0.3.7 -> 0.4.2 delta. All proc-macros now live in lib.rs and are identity or small token rewrites outside cfg(hax); attribute stripping also looks inside cfg_attr. proc-macro-error2 was replaced by syn::Error, and the hax-only paths gained cfg_attr gating, ensures_ref and quote hygiene fixes. No unsafe code, no generated unsafe, no build script, and no file, network, process or env access at compile time. Tested on x86_64 Linux from the upstream tag: the dummy_attributes test and seven doctests pass. In this project it is reached only under cfg(hax) and is not compiled."
+
+[[audits.hax-lib-macros-types]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.7"
+notes = "AI-assisted review of the full crate (one 199-line file). Plain serde data types plus quote helpers that embed a JSON payload in a cfg_attr attribute; ItemUid::fresh draws a v4 UUID from uuid/getrandom. No unsafe code, build script, FFI, or file, network or process access. Built and tested on x86_64 Linux from the upstream tag (no tests of its own). In this project it is reached only under cfg(hax) and is not compiled."
+
+[[audits.hax-lib-macros-types]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.3.7 -> 0.4.2"
+notes = "AI-assisted review of the 0.3.7 -> 0.4.2 delta. src/lib.rs is byte-identical; only the version, repository URLs, the bundled Cargo.lock and a LICENSE file changed. Built from the upstream tag on x86_64 Linux. Reached only under cfg(hax) in this project and not compiled."
+
+[[audits.libcrux-macros]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.3 -> 0.0.4"
+notes = "AI-assisted review found unchanged macro source and a syn dependency upgrade. Macro expansions for the tested libcrux-ml-dsa usage matched with the dependency versions locked by this project."
+
+[[audits.libcrux-platform]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.0.4"
+notes = "AI-assisted review of the full crate. x86 detection checks the highest CPUID leaf before reading leaves 1 and 7, runs XGETBV only when OSXSAVE is set, and requires the XCR0 AVX and AVX-512 state bits. Results are cached in atomics behind a release/acquire flag. AArch64 Linux uses getauxval and macOS returns fixed values. No build script, file, network or process access. Tested on x86_64 Linux (AMD EPYC under KVM): crate tests pass, and all public functions match /proc/cpuinfo and std feature detection, including under concurrent first use. AArch64, 32-bit x86 and SGX paths were reviewed but not run."
+
+[[audits.libcrux-secrets]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.0.8"
+notes = "AI-assisted full read of src (8 files, 1673 lines); no build script, no_std. With no features enabled (our build) the crate is integer type aliases and inline identity classify/declassify functions; no unsafe is compiled on x86_64. The 14 repr(transparent) reference casts compile only with check-secret-independence; the 4 aarch64 csel asm blocks (select/swap) were read and cross-compiled but not executed. The crate makes no constant-time guarantee of its own. cfg(valgrind_ct_test) panics outside Valgrind and is off in normal builds. Tests: 2 default and 4 with check-secret-independence, debug and release, x86_64."
+
+[[audits.libcrux-traits]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.3 -> 0.0.10"
+notes = "AI-assisted review of the 0.0.3 -> 0.0.10 delta. The crate adds trait-only KEM, digest, AEAD and ECDH APIs with slice, arrayref and owned adapters, plus a libcrux-secrets dependency. Slice adapters check exact lengths and return errors. The only unsafe code is four reference transmutes into repr(transparent) wrappers in aead::typed_owned; their [U8; L] type bounds make them sound. No build script, FFI, file, network or process access. Tested on x86_64 Linux with toy implementations of every adapter; length errors, round trips and blanket impls behaved as documented. AEAD slice and typed_refs keygen panic when the randomness is longer than the key, and the alloc feature does not compile together with check-secret-independence. libcrux-ml-kem and libcrux-sha3 0.0.12 use neither path."
+
+[[audits.libloading]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.9.0 -> 0.8.9"
+notes = "AI-assisted review of the downgrade from the audited 0.9.0 back to the 0.8.x code: std-based C string conversion, dlerror handling and error types. Tested on x86_64 Linux; upstream tests passed. Windows was not built; on Windows 0.8.9 truncates file names at an interior NUL instead of rejecting them."
+
+[[audits.minimal-lexical]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.2.1+sovright.1"
+notes = "AI-assisted full review of vendor/minimal-lexical: crates.io 0.2.1 plus fixes for upstream issues #18 (shl_limbs overflow) and #10 (Float sealed). No Miri or fuzzing; 32-bit limb path untested. Reached only under cfg(valgrind_ct_test) through nom for bindgen; compiled there with the workspace Cargo.lock, not in default or all-features builds."
+
+[[audits.num-bigint]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.5 -> 0.4.8"
+notes = "Review used AI-assisted source analysis and x86_64 test results. Upstream tests passed. The review covered BigDigits, Burnikel-Ziegler division and x86 register changes. No 32-bit or x32 build was tested. Inline reserve can overflow for an extreme additional value; no reachable caller was identified."
+
+[[audits.pin-project-lite]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.16 -> 0.2.19"
+notes = "Reviewed the macro changes for PinnedDrop, project_replace, Unpin, and Drop checks on unsized types. The compile-fail checks covered six invalid uses rejected by 0.2.19."
+
+[[audits.proptest]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.11.0"
+notes = "AI-assisted review of proptest 1.11.0. The test runner, failure persistence, fork/replay and RNG seeding code was read in full; the rest of src (strategy and value generation) was checked with a sweep for unsafe, FFI, file, env, process, network and thread APIs. Every sweep hit in the strategy code was read: the Arbitrary impls for std env, fs, net, thread, sync and time types only construct values, except env Args/Vars, which read the process arguments and environment, and JoinHandle/Barrier, which spawn short-lived threads. No build script. The only unsafe blocks are behind the non-default `handle-panics` feature (scoped panic hook) and `hardware-rng` without `std` (RDRAND); neither is enabled here. On test failure the default `FileFailurePersistence` appends seed lines to `proptest-regressions/*.txt` next to the crate sources; it can be turned off with `PROPTEST_DISABLE_FAILURE_PERSISTENCE`. Fork mode (off by default) re-runs the test binary through rusty-fork and passes a temp replay file path via `_PROPTEST_FORKFILE`. No network access. Packaged sources match upstream commit 7f1367f. Tested: 1505 lib tests pass on Rust 1.100.1 with `--cap-lints warn` (two tests that delete a file in the working directory were skipped; doctests and the attr-macro test were not run). Not assessed: dependencies and Windows behaviour."
+
+[[audits.quick-error]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.2.3"
+notes = "AI-assisted review of quick-error 1.2.3 (all of src/lib.rs). The crate is a single `macro_rules!` macro that expands to the caller's enum plus `Display`, `std::error::Error` and `From` impls, and a small `Context`/`ResultExt` helper. No unsafe, no build script, no dependencies, no file, network, process or env access in library code. Packaged sources match upstream commit 176beb5. Tested: upstream unit tests and doctests pass on Rust 1.100.1 (18 + 12)."
+
+[[audits.rand_xorshift]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.4.0"
+notes = "AI-assisted review of rand_xorshift 0.4.0 (all of src/lib.rs and tests/mod.rs). `#![forbid(unsafe_code)]`, `no_std`, no build script, no I/O. Implements the xorshift128 generator over `Wrapping<u32>`, maps an all-zero seed to a fixed constant, and documents that it is not cryptographically secure. Packaged sources match upstream commit 242e4bd. Tested: upstream tests and doctests pass on Rust 1.100.1, with and without the `serde` feature. Not assessed: rand_core."
+
+[[audits.readme-rustdocifier]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.1.1"
+notes = "AI-assisted review of the full crate source (lib.rs, inner.rs, build.rs). Pure string transform of a README into rustdoc, used only as a build-dependency of reed-solomon-simd; `#![forbid(unsafe_code)]`, no dependencies, no network or process access; the library does no file I/O and its own build script only reads README.md and writes one file to OUT_DIR. Published source matches upstream tag 0.1.1. Tested: upstream test suite (76 passed). Malformed README lines can panic at build time; not reachable with the fixed README it is used on."
+
+[[audits.reed-solomon-simd]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "3.1.0+sovright.1"
+notes = "AI-assisted full review of vendor/reed-solomon-simd: crates.io 3.1.0 plus CPU-feature checks in the Avx2/Ssse3/Neon constructors and eval_poly, and a build.rs change that compares README docs.rs URLs against the version without +sovright.1. FFT correctness relies on the upstream tests; NEON checked by cargo check only. zakura-network uses encode/decode, which dispatch at runtime; the zakura-native tests pass."
+
+[[audits.rusty-fork]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.1"
+notes = "AI-assisted review of rusty-fork 0.3.1 (all 1,270 lines of src). No unsafe (`#![deny(unsafe_code)]`), no build script, no FFI, no network. `fork()` re-runs the current test binary via `std::env::current_exe()` with filtered libtest arguments, marks the child through the `RUSTY_FORK_OCCURS` env var and refuses to nest beyond 16 levels; child output goes to an anonymous `tempfile::tempfile()` and the child is killed when the parent handle drops. Other env reads are limited to `RUSTY_FORK_FLAG_*`. Packaged sources match upstream commit 22b6d89. Tested: upstream unit tests and doctests pass on Rust 1.100.1 (13 + 3). Not assessed: dependencies (tempfile, wait-timeout, fnv, quick-error) and Windows behaviour."
+
+[[audits.snow]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.9.6 -> 0.10.3"
+notes = """AI-assisted review of the 0.9.6 -> 0.10.3 delta. Every src file diff was read (4437 lines): PSK setter takes &[u8; 32] with index and overwrite checks; on a failed handshake message the cipher key and nonce are restored as well (not the local ephemeral); write_message checks lengths before encrypting and returns errors instead of panicking on short buffers; RNG and KEM failures return errors; key lengths are validated at build time; transport gains an additional-data API. Cargo.toml moves each backend behind a use-* feature, adds std and getrandom 0.4, drops libsodium. build.rs only warns for the removed sodiumoxide feature and, on nightly, sets cfg feature="nightly", which no source file reads. Upstream tests pass with default, extended, ring and this project's no_std feature set; separate tests cover the RNG error path and non-empty transport AD. tests/, benches/ and examples/ diffs were run, not read line by line. With use-p256 an out-of-range local secret key panics (resolvers/default.rs:274); not compiled here. Backend crypto and constant-time behaviour not assessed. Delta rooted on the local 0.9.6 exemption."""
+
+[[audits.url]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.5.7 -> 2.5.9"
+notes = "Reviewed changes to blob origins, host and path encoding, file URL handling, port parsing, and serde dependencies. The file-root regression test covers behavior. Performance on long paths was not measured."
+
+[[audits.uuid]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.29.3"
+notes = "AI-assisted review. Every unsafe block, the RNG and v4 paths and the wasm-bindgen declarations were read; the rest of src was swept for unsafe, FFI and I/O, and the parser (no unsafe) was checked through tests rather than line by line. The unsafe code is reference transmutes between repr(transparent) wrappers of [u8; 16], one padding-free repr(C) byte struct transmute, MaybeUninit<u8> buffer handling with fixed lengths that match the formatters, and NonZeroU128::new_unchecked behind constructors that always set version bits. new_v4 uses getrandom and panics if the OS RNG fails. No build script or file, network or process access; system time only in the v1/v6/v7 now constructors. Tested on x86_64 Linux: unit tests and doctests pass with v4 and with v1-v8 plus serde, and the upstream macro UI test passes. In this project it is reached only through hax-lib-macros-types under cfg(hax) and is not compiled."
+
+[[audits.x25519-dalek]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "3.0.0"
+notes = "AI-assisted full review of x25519-dalek 3.0.0: src/ (2 files, 432 lines) and Cargo.toml.orig are identical to upstream commit 07bef73f (x25519-dalek/); no unsafe, build script or proc macro. Changes from 2.0.1: function bodies unchanged; zeroize derives replaced by manual Drop and ZeroizeOnDrop; rand_core 0.10 API; new() and alloc removed; random() panics on getrandom failure. RFC 7748 section 5.2 vectors (up to 1,000,000 iterations) and section 6.1 DH pass with our features (default + static_secrets), all features, and no default features. We use PublicKey::from(&StaticSecret) only. Correctness and constant-time behaviour rest on curve25519-dalek 5.1.0 and subtle 2.6.1, not assessed here; the no-default-features vector backend path was not reviewed."
+
+[[audits.zakura-quic]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "3.0.0 -> 3.0.0@git:e837831b26c8614cd333c8b254372b2acef032c8"
+importable = false
+notes = "AI-assisted comparison: crate contents identical to the published 3.0.0; the only effective change is the workspace curve25519-dalek requirement 4.1 -> 5.1."
+
+[[audits.zakura-rt]]
+who = "erenyegit <erenyegit@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.5.0 -> 0.5.0@git:e837831b26c8614cd333c8b254372b2acef032c8"
+importable = false
+notes = "AI-assisted comparison: crates/zakura-rt is unchanged since the published 0.5.0 (78aecf4); only workspace dependency requirements differ (curve25519-dalek 4.1 -> 5.1)."
+
 [[audits.zcash_encoding]]
 who = "Claude <noreply@anthropic.com>"
 criteria = "safe-to-deploy"

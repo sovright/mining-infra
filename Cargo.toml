@@ -15,6 +15,16 @@ exclude = [
     "crates/forge-sidecar",
     # Patched dependency, not a member (see vendor/reed-solomon-erasure/SOVRIGHT-PATCH.md).
     "vendor/reed-solomon-erasure",
+    # Seven crates with local fixes, not members (see vendor/<name>/SOVRIGHT-PATCH.md).
+    "vendor/clang-sys",
+    "vendor/crabgrind",
+    "vendor/minimal-lexical",
+    "vendor/reed-solomon-simd",
+    "vendor/core-models",
+    "vendor/const-hex",
+    "vendor/fixedbitset",
+    # blake2 0.11.0 with the upstream MAC key zeroization fix, not a member.
+    "vendor/blake2",
 ]
 
 [workspace.package]
@@ -60,3 +70,38 @@ zcash_transparent = { version = "=0.13.0-pre.1", default-features = false }
 # See vendor/reed-solomon-erasure/SOVRIGHT-PATCH.md.
 [patch.crates-io]
 reed-solomon-erasure = { path = "vendor/reed-solomon-erasure" }
+# zakura-quic 3.0.0 still requires curve25519-dalek ^4.1 (RUSTSEC-2026-0620).
+# Same version from the erenyegit/zakura fork: zakura v1.9.2 (d0c391e, the
+# commit zakura-quic 3.0.0 was published from) with only the workspace
+# requirement moved to curve25519-dalek 5.1. zakura-quic takes zakura-rt from
+# that commit by path; patching zakura-rt to the same commit keeps one copy.
+#
+# How the fork commit was checked (repeat for any new `rev`):
+# - its parent is d0c391e, the commit of the zakura-core/zakura v1.9.2 tag
+#   (`git ls-remote https://github.com/zakura-core/zakura refs/tags/v1.9.2`);
+# - `git diff --stat v1.9.2 <rev>` lists only Cargo.toml (curve25519-dalek
+#   "4.1" -> "5.1") and Cargo.lock;
+# - `cargo package` of zakura-quic and zakura-rt at <rev> matches the published
+#   3.0.0 and 0.5.0 except for that requirement, the packaged Cargo.lock
+#   (curve25519-dalek 5.1.0) and .cargo_vcs_info.json.
+# Remove once zakura-quic is released with curve25519-dalek 5.1
+# (zakura-core/zakura#3006).
+zakura-quic = { git = "https://github.com/erenyegit/zakura.git", rev = "e837831b26c8614cd333c8b254372b2acef032c8" }
+zakura-rt = { git = "https://github.com/erenyegit/zakura.git", rev = "e837831b26c8614cd333c8b254372b2acef032c8" }
+
+# Seven crates.io dependencies with local fixes. Each vendor/<name> holds the
+# unmodified .crate contents in one commit and the fix in the next; see its
+# SOVRIGHT-PATCH.md. Each version carries the build metadata +sovright.1:
+# Cargo ignores it when matching requirements, and cargo vet keeps these
+# versions apart from the crates.io ones. Drop an entry once upstream
+# publishes a fix.
+clang-sys = { path = "vendor/clang-sys" }
+crabgrind = { path = "vendor/crabgrind" }
+minimal-lexical = { path = "vendor/minimal-lexical" }
+reed-solomon-simd = { path = "vendor/reed-solomon-simd" }
+core-models = { path = "vendor/core-models" }
+const-hex = { path = "vendor/const-hex" }
+fixedbitset = { path = "vendor/fixedbitset" }
+# blake2 0.11.0 (through snow) with the unreleased upstream fix 13ef7915 as
+# 0.11.0+sovright.1. Drop the entry once a blake2 release contains it.
+blake2 = { path = "vendor/blake2" }
