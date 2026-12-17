@@ -2705,6 +2705,10 @@ mod nu7_fixture;
 mod nu7_transport_tests;
 
 #[cfg(test)]
+#[path = "nu8_mainnet_block_tests.rs"]
+mod nu8_mainnet_block_tests;
+
+#[cfg(test)]
 #[path = "block_body_tests.rs"]
 pub(crate) mod block_body_tests;
 
